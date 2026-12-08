@@ -9,6 +9,7 @@
 #if defined(ESP_PLATFORM) && (FREEINK_DEVICE_METALIO_EINK4 || FREEINK_DEVICE_METALIO_EINK4_PLUS || FREEINK_DEVICE_EEGO_A4)
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
+#include <freertos/task.h>
 #endif
 
 namespace freeink {
@@ -30,18 +31,28 @@ inline SemaphoreHandle_t i2cBusMutex() {
 
 class I2cBusLock {
  public:
-  // held_ keeps take and give paired even if the lock is enabled while this guard is alive.
+  // Run the holder at epdiy's feed-task priority so a refresh cannot leave it descheduled mid-transfer;
+  // the base priority is restored after.
   I2cBusLock() : held_(i2cBusLockEnabled()) {
-    if (held_) xSemaphoreTakeRecursive(i2cBusMutex(), portMAX_DELAY);
+    if (!held_) return;
+    // Base, not effective, priority: restoring an inherited one would make it permanent.
+    TaskStatus_t status;
+    vTaskGetInfo(nullptr, &status, pdFALSE, eRunning);
+    savedPriority_ = status.uxBasePriority;
+    vTaskPrioritySet(nullptr, configMAX_PRIORITIES - 1);
+    xSemaphoreTakeRecursive(i2cBusMutex(), portMAX_DELAY);
   }
   ~I2cBusLock() {
-    if (held_) xSemaphoreGiveRecursive(i2cBusMutex());
+    if (!held_) return;
+    xSemaphoreGiveRecursive(i2cBusMutex());
+    vTaskPrioritySet(nullptr, savedPriority_);
   }
   I2cBusLock(const I2cBusLock&) = delete;
   I2cBusLock& operator=(const I2cBusLock&) = delete;
 
  private:
   const bool held_;
+  UBaseType_t savedPriority_ = 0;
 };
 #else
 inline void enableI2cBusLock() {}
