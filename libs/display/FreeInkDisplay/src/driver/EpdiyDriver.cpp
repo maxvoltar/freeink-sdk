@@ -167,6 +167,32 @@ bool g_deepInk = false;
 // its ink is deeper than the calibration table's clearing reaches.
 bool g_builtinInk = false;
 
+#ifdef MY_WAVEFORM_HAS_TUNED
+// The calibration table clears every changed pixel to white before drawing it.
+// For a black pixel turning into a gray that is itself drawn black first, that
+// shows the old ink twice: gone, back, then gray. Such a pixel only needs the
+// gray's pull. Rewrites those transitions in the table just built.
+void pullBlackToGray(const my_tuned_level_t (&levels)[16]) {
+  const EpdWaveformPhases* table = my_waveform_tuned()->mode_data[0]->range_data[0];
+  // Built in PSRAM by my_waveform_tuned_set(); epdiy only hands it out const.
+  uint8_t* luts = const_cast<uint8_t*>(table->luts);
+  // [phase][to][from / 4], two bits per source level, black (0) in the top two.
+  const auto fromBlack = [luts](int phase, int to) -> uint8_t& { return luts[phase * 64 + to * 4]; };
+  constexpr uint8_t kWhitePush = 0x80;
+  // The clearing stage ends with the last white push of black to white.
+  int clearEnd = table->phases;
+  while (clearEnd > 0 && (fromBlack(clearEnd - 1, 15) & 0xC0) != kWhitePush) --clearEnd;
+  for (int to = 1; to < 15; ++to) {
+    const int pull = levels[to].pull;
+    if (pull == 0 || pull > clearEnd || levels[to].black < levels[0].black) continue;
+    for (int f = 0; f < table->phases; ++f) {
+      const bool push = f >= clearEnd - pull && f < clearEnd;
+      fromBlack(f, to) = static_cast<uint8_t>((fromBlack(f, to) & 0x3F) | (push ? kWhitePush : 0));
+    }
+  }
+}
+#endif
+
 // How a frame reaches the glass.
 enum class Draw : uint8_t {
   Gc16Reinforced,  // trimmed transitions with gentle black/white same-color reinforcement
@@ -402,6 +428,7 @@ bool EpdiyDriver::setGray16Levels(EpdBus& bus, const uint8_t (*paths)[3]) {
   my_tuned_level_t levels[16];
   for (int ink = 0; ink < 16; ++ink) levels[15 - ink] = {paths[ink][0], paths[ink][1], paths[ink][2]};
   if (my_waveform_tuned_set(levels) == 0) return false;
+  pullBlackToGray(levels);
   memcpy(g_tunedPaths, paths, sizeof(g_tunedPaths));
   g_tuned = true;
   return true;
