@@ -968,6 +968,10 @@ struct BoardProfile {
   // readouts) when those corners need more room than cornerRadius. 0 = use
   // cornerRadius.
   uint8_t bottomCornerRadius = 0;
+  // Panel pixel density: the diagonal in pixels over the glass diagonal in
+  // inches. Lets the firmware show sizes in real units (font points).
+  // 0 = not known for this board.
+  uint16_t pixelsPerInch = 0;
 };
 
 constexpr TouchConfig NO_TOUCH = {TouchController::None,
@@ -1974,7 +1978,11 @@ constexpr BoardProfile METALIO_EINK4_PLUS = {
     100,  // tabBarWidthPct
     // At the radio's default ~20 dBm the AP dropped the board for missing ACKs
     // (802.11 reason 34) seconds after joining, though it heard the AP at -40 dBm.
-    60};  // wifiMaxTxPower: 15 dBm
+    60,    // wifiMaxTxPower: 15 dBm
+    true,  // usbDetectActiveHigh
+    0,     // statusBarOffsetY
+    0,     // bottomCornerRadius
+    297};  // pixelsPerInch: 1395 px diagonal (1216x684) on 4.7" glass
 
 // --- Seeed reTerminal E1001: ESP32-S3R8 (8 MB PSRAM, 32 MB flash), UC8179 7.5" 800x480 ---
 // Pins CONFIRMED on retail units with a bring-up sketch, then in daily use by the MicroSlate
@@ -2042,7 +2050,9 @@ constexpr BoardProfile XTEINK_X4_PRO = {
     // needed. GPIO1 also triggers a refresh when toggled (likely a panel power
     // enable), but the panel works without driving it, so powerEnable stays unset.
     {12, 11, 13, 18, 14, 6, PIN_UNASSIGNED},
-    XTEINK_DISPLAY_SPI_HZ,  // displaySpiHz: 10 MHz across SSD1677/UC8179/UC8279 batches
+    // displaySpiHz: 20 MHz, the SSD1677 and UC8179 write limit. A Kaft gray
+    // screen streams about six full planes; at 10 MHz that is ~0.3 s.
+    20000000u,
     // SD is native SDMMC (see the sdmmc field below) — the card is silent to SPI-mode CMD0 on
     // hardware. This SPI SdPins entry is retained only for its powerEnable=GPIO5, the SD enable
     // used by the SDMMC mount path. GPIO5 is ACTIVE-LOW: SdmmcBlockDevice pulses it HIGH→LOW
@@ -2130,7 +2140,10 @@ constexpr BoardProfile XTEINK_X4_PRO = {
     // 0x420a2834 adds device 0x51; the bus object is configured with {39,38,400000}). Bus 0
     // (Wire), matching the touch driver so both drive the same peripheral on the shared pins.
     {39, 38, 400000, 0x51, 0, 0, 0, RtcType::Pcf8563, ImuType::None},  // temp/hum + IMU: none
-    1.0f,  // uiScale
+    // uiScale: the 4 Plus's 1.5 times this panel's density over the Plus's
+    // (219 / 297 PPI = 0.737, so 1.106), so controls and text measure the same
+    // in millimetres on both.
+    1.1f,
     // Master peripheral-rail enable on GPIO1: the OEM board-init drives it HIGH first, before
     // any SPI/display/SD bring-up (recovered: standalone OUTPUT, level=1, acted on first in
     // board_begin at IROM 0x420a23dc). Carried as power.latch0 so holdPowerRails() asserts it
@@ -2146,7 +2159,21 @@ constexpr BoardProfile XTEINK_X4_PRO = {
     // firmware's hardcoded X4 Pro scrollbar inset); top/bottom keep the X4
     // historical values pending measurement.
     {9, 7, 3, 7},
-    true};  // batteryChargeStatusActiveHigh: GPIO21 STAT is driven HIGH while charging
+    true,               // batteryChargeStatusActiveHigh: GPIO21 STAT is driven HIGH while charging
+    NO_I2C_FRONTLIGHT,  // the frontlight is LEDC, above
+    {},                 // haptic: none
+    7,                  // headerOffsetY: the bezel covers the 9 px top inset; clears the status line
+    0,                  // cornerRadius
+    0,                  // tabBarOffsetY
+    100,                // tabBarHeightPct
+    100,                // tabBarWidthPct
+    0,                  // wifiMaxTxPower: radio default
+    true,               // usbDetectActiveHigh
+    0,                  // statusBarOffsetY
+    0,                  // bottomCornerRadius
+    // pixelsPerInch: 933 px diagonal (800x480) over 4.26" glass. The 4.26"
+    // size is the Xteink X4 family's; not confirmed for this glass.
+    219};
 
 // --- Xteink X4 Classic (X4C) — ESP32-S3, 800x480 EPD, NO touch, NO frontlight ---
 // The X4C shares the X4 Pro's ESP32-S3 board, glass, and display stack (SSD1677 /
