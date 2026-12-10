@@ -71,7 +71,8 @@ rail is low. The idle modem on it costs about 11 mA.
 To sleep, finish display and storage work, call `display.deepSleep()`, then
 `metalioplus::powerOff()`. `deepSleep()` redraws the sleep image with GC16 on
 every pixel unless it was already drawn that way (a Full or Half frame, or a
-16-level image drawn with `fast` false and no calibration table). As in the
+16-level image drawn with `fast` false and no calibration table). A frame drawn
+with the calibration table is left as it is. As in the
 vendor firmware, `powerOff()` toggles the power-switch line until the switch chip cuts power, with USB connected too; a
 power-key press then cold-boots the board, so after a successful cut every wake
 is a power-on reset. Plugging USB in does not turn it back on.

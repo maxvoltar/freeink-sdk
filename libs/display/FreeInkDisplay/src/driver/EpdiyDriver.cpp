@@ -335,7 +335,10 @@ void EpdiyDriver::skipInitialResync() { g_resyncPending = false; }
 void EpdiyDriver::deepSleep(EpdBus& bus) {
   (void)bus;
   // Redraw the completed sleep image on every pixel, unless it already was.
-  if (g_started && g_glassMatchesFront && !g_deepInk) drawFront(Draw::Gc16All);
+  // A frame of the calibration table stays as it is: its levels mean other
+  // tones to the built-in table, and the redraw flashes a screen that was meant
+  // to change only a little (an icon added to the last screen).
+  if (g_started && g_glassMatchesFront && g_builtinInk && !g_deepInk) drawFront(Draw::Gc16All);
   if (!g_started) return;
   xSemaphoreTake(g_powerLock, portMAX_DELAY);
   powerOffLocked();
