@@ -206,8 +206,27 @@ void Uc8179Driver::restoreBwConfiguration(EpdBus& bus) {
   bus.reset(50);
   initController(bus);
   _directGrayConfigured = false;
+  _directGrayOnPanel = false;
+  _directBaseValid = false;
   _needFullClear = true;
   _oldPlaneValid = false;
+  _redriveAfterGray = false;
+}
+
+// A Direct frame leaves the panel at its B/W base plus grays, as an overlay
+// frame does after its gray pass. Seeding DTM1 with that base lets the next
+// overlay frame take the differential transition instead of a full clear, so a
+// small change on the same screen does not flash.
+void Uc8179Driver::resumeAfterDirectGray(EpdBus& bus) {
+  const bool baseValid = _directBaseValid && _grayBase != nullptr;
+  _directGrayOnPanel = false;
+  restoreBwConfiguration(bus);
+  if (!baseValid) return;
+  streamPlane(bus, CMD_DTM1, _grayBase);
+  _oldPlaneValid = true;
+  _needFullClear = false;
+  _grayRefreshedOnce = true;
+  _bwPlanesSynced = false;
   _redriveAfterGray = false;
 }
 
@@ -215,6 +234,7 @@ void Uc8179Driver::begin(EpdBus& bus) {
   _textAa.allocate(BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro || BoardConfig::isX4Classic(), _wb,
                    _h);
   _directGrayOnPanel = false;
+  _directBaseValid = false;
   _directGrayConfigured = false;
   _directGrayPass = false;
   _directGrayPlanes = 0;
@@ -296,6 +316,7 @@ void Uc8179Driver::displayGrayscaleBase(EpdBus& bus, const uint8_t* fb, RefreshM
   // discharge the AA residue left by the preceding page.
   // Explicit Full/Half requests must remain real B/W clearing activations.
   // Only Fast may be replaced by the differential stock AA transition.
+  if (fallback == RefreshMode::Fast && _directGrayOnPanel) resumeAfterDirectGray(bus);
   if (fallback != RefreshMode::Fast || !_grayRefreshedOnce || !_oldPlaneValid || _needFullClear) {
     display(bus, fb, nullptr, fallback, turnOff);
     return;
@@ -309,6 +330,7 @@ bool Uc8179Driver::displayGrayscaleBaseStart(EpdBus& bus, const uint8_t* fb, Ref
   _absoluteInput = false;
   _directGrayPass = false;
   _directGrayPlanes = 0;
+  if (fallback == RefreshMode::Fast && _directGrayOnPanel) resumeAfterDirectGray(bus);
   if (fallback != RefreshMode::Fast || !_grayRefreshedOnce || !_oldPlaneValid || _needFullClear)
     return displayStart(bus, fb, nullptr, fallback, turnOff);
   _pendingGrayPre = transitionGrayscaleBaseStart(bus, fb);
@@ -514,6 +536,7 @@ void Uc8179Driver::skipInitialResync() { _needFullClear = false; }
 void Uc8179Driver::deepSleep(EpdBus& bus) {
   _textAa.invalidate();
   _directGrayOnPanel = false;
+  _directBaseValid = false;
   _absoluteInput = false;
   _directGrayPass = false;
   _directGrayPlanes = 0;
@@ -768,6 +791,8 @@ void Uc8179Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, con
     bus.cmd(CMD_DISPLAY_REFRESH);
     bus.waitBusy(" 8179_DIRECT_GRAY_DRF");
     _directGrayOnPanel = true;
+    _directBaseValid = _grayBase != nullptr && fb != nullptr;
+    if (_directBaseValid) memcpy(_grayBase, fb, _bufferSize);
     _directGrayPass = false;
     _directGrayPlanes = 0;
     _absoluteInput = false;

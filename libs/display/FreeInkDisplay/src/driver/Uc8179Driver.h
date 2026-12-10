@@ -114,6 +114,7 @@ class Uc8179Driver : public PanelDriver {
   void startBwRefresh(EpdBus& bus, bool fast);
   void configureDirectGrayscale(EpdBus& bus);
   void restoreBwConfiguration(EpdBus& bus);
+  void resumeAfterDirectGray(EpdBus& bus);
   // Stream a framebuffer into a RAM plane (ramCmd): reverse row order, use PSR
   // SHL for horizontal panel direction, then pad to the addressed gate count.
   // Used for both NEW plane (0x13) and OLD-plane sync (0x10).
@@ -156,6 +157,9 @@ class Uc8179Driver : public PanelDriver {
   bool _absoluteInput = false;
   bool _directGrayPass = false;
   bool _directGrayOnPanel = false;
+  // _grayBase holds the B/W base of the Direct frame on the panel (white where it
+  // is white, black under every gray), for a following overlay frame to start from.
+  bool _directBaseValid = false;
   bool _directGrayConfigured = false;
   uint8_t _directGrayPlanes = 0;
 
