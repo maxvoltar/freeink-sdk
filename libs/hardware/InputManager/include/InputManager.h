@@ -395,6 +395,11 @@ class InputManager {
   void pollGt911(unsigned long now);    // GT911 polled read
   void beginCst816s();
   void pollCst816s(unsigned long now);
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  // False while the FT6336U is still starting; sets its polling mode once it has.
+  bool startPlusTouch();
+  bool plusTouchModePending = false;
+#endif
 #if FREEINK_TOUCH_CST816S && (FREEINK_DEVICE_METALIO_EINK4 || FREEINK_DEVICE_METALIO_EINK4_PLUS)
   struct BufferedTouchSample {
     uint32_t atMs;

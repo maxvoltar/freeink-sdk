@@ -432,6 +432,9 @@ void InputManager::bufferedTouchTask(void* arg) {
 }
 
 void InputManager::captureTouchSample() {
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  if (BoardConfig::isMetalioEInk4Plus() && !startPlusTouch()) return;
+#endif
   BufferedTouchSample sample{};
   sample.generation = touchGeneration.load();
   sample.ok = ft5x06ReadReg(0x02, sample.data, BoardConfig::isMetalioEInk4Plus() ? 11 : 5);
@@ -1972,8 +1975,8 @@ void InputManager::beginCst816s() {
   if (!Wire.begin(t.sda, t.scl, 400000)) return;
   Wire.setTimeOut(10);
 #if FREEINK_DEVICE_METALIO_EINK4_PLUS
-  // FT6336U polling mode (as the vendor firmware): INT stays low while touched.
-  if (BoardConfig::isMetalioEInk4Plus()) ft5x06WriteReg(0xA4, 0x00);
+  // The mode write waits for the controller to settle (startPlusTouch()).
+  if (BoardConfig::isMetalioEInk4Plus()) plusTouchModePending = true;
 #endif
   cstVirtualButtons = 0;
   cstInterrupt = false;
@@ -1984,7 +1987,21 @@ void InputManager::beginCst816s() {
   touchDataEnabled = true;
 }
 
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+bool InputManager::startPlusTouch() {
+  if (!plusTouchModePending) return true;
+  if (!freeink::metalioplus::touchSettled()) return false;
+  // FT6336U polling mode (as the vendor firmware): INT stays low while touched.
+  ft5x06WriteReg(0xA4, 0x00);
+  plusTouchModePending = false;
+  return true;
+}
+#endif
+
 void InputManager::pollCst816s(const unsigned long now) {
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  if (BoardConfig::isMetalioEInk4Plus() && !startPlusTouch()) return;
+#endif
   if (static_cast<int32_t>(now - touchReadAt) < 0) return;
   touchReadAt = now + TOUCH_SAMPLE_DELAY_MS;
   cstInterrupt = false;

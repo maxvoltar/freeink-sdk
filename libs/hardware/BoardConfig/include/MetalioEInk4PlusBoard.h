@@ -92,6 +92,14 @@ inline bool setOutput(uint8_t pin, bool high) { return setOutputs(1u << pin, hig
 
 inline bool readInputs(uint16_t& value) { return readRegister(0, value); }
 
+// millis() from which the touch controller answers after its reset release.
+inline uint32_t& touchSettlesAt() {
+  static uint32_t at = 0;
+  return at;
+}
+
+inline bool touchSettled() { return static_cast<int32_t>(millis() - touchSettlesAt()) >= 0; }
+
 // Powers the screen rail and the radio rail, releases touch (and 4G modem)
 // reset and leaves the TPS65185 asleep. The radio rail (P1.4) also feeds the 4G
 // modem, Bluetooth audio module and amplifier, which nothing here drives, but it
@@ -141,7 +149,9 @@ inline bool ensureBooted(uint32_t waitMs = 0) {
     lastFailure = millis();
     return false;
   }
-  delay(300);  // FT6336U needs 300 ms after reset (vendor Trsi)
+  // FT6336U needs 300 ms after reset (vendor Trsi). Only touch needs it, so
+  // startup carries on and the touch driver waits (touchSettled()).
+  touchSettlesAt() = millis() + 300;
   ready = true;
   return true;
 }

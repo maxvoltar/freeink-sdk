@@ -62,8 +62,9 @@ power line on P0.5 is shared with the camera, and touch reset on P1.2 with the
 `BoardConfig::holdPowerRails()`, the EPDiy board glue, InputManager,
 HapticManager and Imu call the idempotent `metalioplus::ensureBooted()`. It
 enables the I²C bus lock, powers the screen rail (P0.5) and the radio rail
-(P1.4), leaves the TPS65185 asleep and gives the FT6336U a clean reset, then
-waits the 300 ms the touch controller needs. The radio rail must stay on:
+(P1.4), leaves the TPS65185 asleep and gives the FT6336U a clean reset. It
+does not wait the 300 ms the touch controller needs: InputManager reads touch
+only after `metalioplus::touchSettled()`. The radio rail must stay on:
 besides the 4G modem, Bluetooth audio module and amplifier, which the SDK does
 not drive, it supplies the TPS65185, which stops answering at 0x68 when the
 rail is low. The idle modem on it costs about 11 mA.
