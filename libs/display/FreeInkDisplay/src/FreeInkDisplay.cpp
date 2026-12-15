@@ -680,6 +680,18 @@ bool FreeInkDisplay::supportsAsyncRefresh() const {
   return !_inverted && !_inversionDirty && _driver != nullptr && _driver->supportsAsyncDisplay();
 }
 
+#if !defined(EINK_DISPLAY_SINGLE_BUFFER_MODE) || FREEINK_FB_PSRAM
+bool FreeInkDisplay::supportsAsyncShadowRefresh() const {
+#ifdef EINK_DISPLAY_SINGLE_BUFFER_MODE
+  // X3's shadow contract cannot be honored (displayFinish re-reads the frame),
+  // so it takes the blocking path there.
+  return _panelSel != PanelSel::X3 && supportsAsyncRefresh();
+#else
+  return frameBufferActive && supportsAsyncRefresh();
+#endif
+}
+#endif
+
 bool FreeInkDisplay::grayAllowed() const {
   return !_inverted || (_driver && _driver->grayscaleWhileInverted());
 }
@@ -783,7 +795,14 @@ void FreeInkDisplay::displayAsyncImpl(RefreshMode mode, bool turnOffScreen, bool
     return;
   }
   if (_asyncShadow == nullptr) {
-    _asyncShadow = static_cast<uint8_t*>(malloc(bufferSize));
+    // PSRAM-first, like allocBuffers(): the deferred pass streams the shadow
+    // at line rate just like epdiy's own framebuffers, and keeping ~100 KB
+    // out of internal RAM keeps the async path alive under Wi-Fi/TLS heap
+    // pressure instead of falling back to blocking refreshes.
+#if FREEINK_FB_PSRAM
+    _asyncShadow = static_cast<uint8_t*>(heap_caps_malloc(bufferSize, MALLOC_CAP_SPIRAM));
+#endif
+    if (_asyncShadow == nullptr) _asyncShadow = static_cast<uint8_t*>(malloc(bufferSize));
     _shadowValid = false;
   }
   if (_asyncShadow == nullptr) {  // allocation failed: blocking fallback
@@ -1029,6 +1048,62 @@ bool FreeInkDisplay::displayGray16Image(const uint8_t* levels, bool turnOffScree
   return shown;
 }
 
+bool FreeInkDisplay::displayGray16ImageAsync(const uint8_t* levels, bool turnOffScreen, bool fast) {
+  if (!levels || !supportsGray16Image()) return false;
+  // Inverted output re-reads the image after returning; keep it on the
+  // blocking path, like displayAsyncImpl does for the B/W frame.
+  if (!_driver->supportsAsyncDisplay() || _inverted) return displayGray16Image(levels, turnOffScreen, fast);
+  cancelGrayscalePass();
+  _grayPassFailed = false;
+  DisplayPmLock pmLock;
+  syncPendingAsync();
+  // The glass no longer shows a B/W frame, so no stored baseline matches it.
+  _shadowValid = false;
+  _redRamSynced = false;
+  // As with a B/W frame, the first refresh after a polarity change drives every pixel.
+  if (_inversionDirty) fast = false;
+  _inversionDirty = false;
+  // The driver consumes the image into its own frame state before returning
+  // (see displayGray16ImageStart), so the caller may rebuild it immediately.
+  bool consumed = false;
+  const bool deferred = _driver->displayGray16ImageStart(_bus, levels, turnOffScreen, fast, &consumed);
+  if (deferred) _refreshPending = true;
+  // True whenever the image is on the glass or headed there: deferred, drawn
+  // inline (no worker), or nothing to draw because the glass already shows it.
+  // False only when an inline draw failed, so the caller falls back to its
+  // B/W frame rather than keeping a stale screen.
+  return consumed;
+}
+
+bool FreeInkDisplay::supportsGray16ImageWindow() const {
+  return _driver && supportsGray16Image() && _driver->supportsGray16ImageWindow();
+}
+
+bool FreeInkDisplay::displayGray16ImageWindowAsync(const uint8_t* levels, uint16_t x, uint16_t y, uint16_t w,
+                                                   uint16_t h, bool fast) {
+  if (!levels || !supportsGray16Image() || !_driver->supportsGray16ImageWindow()) return false;
+  // Inverted output re-reads the image after returning, and a pending
+  // polarity flip must drive every pixel on its next pass — a window drives
+  // only its rows. Keep both on the caller's full path, like
+  // displayGray16ImageAsync does.
+  if (!_driver->supportsAsyncDisplay() || _inverted || _inversionDirty) return false;
+  cancelGrayscalePass();
+  _grayPassFailed = false;
+  DisplayPmLock pmLock;
+  syncPendingAsync();
+  // As after any gray pass, no stored B/W baseline matches the glass.
+  _shadowValid = false;
+  _redRamSynced = false;
+  // The driver consumes the window's rows into its own frame state before
+  // returning, so the caller may rebuild them immediately.
+  bool consumed = false;
+  const bool deferred = _driver->displayGray16ImageWindowStart(_bus, levels, /*turnOffScreen=*/false, fast, x, y, w, h, &consumed);
+  if (deferred) _refreshPending = true;
+  // True when the window is on the glass or headed there; false means the
+  // caller should take its full-frame path.
+  return consumed;
+}
+
 bool FreeInkDisplay::setGray16Levels(const uint8_t (*paths)[3]) {
   if (!_driver || !_driver->supportsGray16Image()) return false;
   cancelGrayscalePass();
@@ -1260,6 +1335,17 @@ void FreeInkDisplay::setRefreshIdleHook(void (*hook)(void* ctx), void* ctx) {
 
 void FreeInkDisplay::skipInitialResync() {
   if (_driver) _driver->skipInitialResync();
+}
+
+void FreeInkDisplay::setGlassFrame(const uint8_t* bwBuffer) {
+  if (!_driver || !bwBuffer) return;
+  if (!_inverted) {
+    _driver->setGlassFrame(_bus, bwBuffer);
+    return;
+  }
+  invertBytes(const_cast<uint8_t*>(bwBuffer), bufferSize);
+  _driver->setGlassFrame(_bus, bwBuffer);
+  invertBytes(const_cast<uint8_t*>(bwBuffer), bufferSize);
 }
 
 void FreeInkDisplay::beginDisplayWork() {

@@ -115,13 +115,32 @@ libs/display/epdiy`.
 | Grayscale overlay | Two extra grey levels (EPDiy levels 3 and 5) written into the front buffer, drawn with GC16 on the changed pixels |
 | 16-level image | `displayGray16Image()`: GC16 on every pixel, or on the changed pixels when `fast` |
 
+Windowed 16-level refreshes (`displayGray16ImageWindowAsync()`) scan only the
+window's rows and never escalate to GC16 by change fraction. With a
+calibration table installed, grey-heavy diffs drive the exact Tuned table on
+the window's rows, while diffs that are mostly black/white (a few
+anti-aliasing grey bytes aside) keep the short DU table; they suit small
+interactive edits rather than large regions.
+On this panel the underlying row-windowed scan under-drives its window (changed
+pixels rest short of their target), so window refreshes here are unverified:
+keyboard key-clears were switched to whole-panel passes, and the window path
+stays dormant until that scan is calibrated.
+
 `begin()` does not touch the glass. The first frame after it drives every pixel
 whatever the consumer requests: a differential first frame never drives pixels
 that stay white, which left a ghost of the sleep image. A Fast
 frame that changes nothing is skipped without powering the panel. The TPS65185
-rails are dropped after every frame. Consumers should request Half when leaving
+rails are held for 1 s after every frame, so passes in quick succession (typing,
+list scrolling) skip the ~85 ms power-up, and a mutex keeps a frame in progress
+from being cut off when the hold lapses (measured 261 ms cold DU pass, 174-188 ms
+with the rails held, and typing on it validated on glass with no ghosting
+reported by the device owner). Consumers should request Half when leaving
 grey content (a book page): a changed-pixels update left a ghost of the book in
 Home's grey areas.
+
+`displayStart()`/`displayFinish()` hand the waveform pass to a pinned 4 KB
+worker task so the caller keeps polling input while the panel scans; when the
+worker cannot start, the pass runs inline on the caller as before.
 
 Grayscale reports `OverlayMasks` with strip uploads. The base must be displayed
 first; the planes are then applied to the front buffer the base left behind,
@@ -137,8 +156,8 @@ split the range evenly, but the difference needs a magnifier to see. VCOM at
 (0 = white .. 15 = darkest in even steps, left pixel in the high nibble) and
 maps each level to a waveform level through a table interpolated from the ramp
 scan above (`kInkLevel` in `EpdiyDriver.cpp`). A fast turn to the image already
-on the glass draws nothing. 16-level images have not been checked on a physical
-unit.
+on the glass draws nothing. 16-level images are exercised on a physical unit
+by the keyboard's grey composition and the tuned whole-panel passes.
 
 ### Calibrating the 16 levels
 
@@ -279,6 +298,10 @@ for this board.
 After `begin()`, Metalio consumers can call `beginBufferedTouch()` and keep
 calling `update()` and the existing gesture queries on their main thread.
 The SDK task polls the controller every 10 ms through the shared I2C lock;
+on the Plus it also mirrors the expander keys every 50 ms
+(`PLUS_KEY_POLL_MS`), so `update()` and the power-key queries read the
+mirrored mask instead of touching the bus — a stalled transfer then delays
+the mirror instead of blocking input routing.
 only the main thread decodes gestures. Capture timestamps, rather than replay
 time, determine tap/hold/swipe duration. Downstream gesture timers (such as
 HOME double-tap classification) must use `touchFrameTime()` rather than

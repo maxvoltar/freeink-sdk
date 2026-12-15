@@ -37,6 +37,12 @@ class EpdiyDriver : public PanelDriver {
   void begin(EpdBus& bus) override;
   void deepSleep(EpdBus& bus) override;
   void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
+  // Deferred split: the frame is expanded into EPDiy's own front buffer inline
+  // and the waveform pass runs on a pinned worker task, so the caller stays
+  // responsive; displayFinish() drains it. True when a pass is in flight.
+  bool supportsAsyncDisplay() const override;
+  bool displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
+  void displayFinish(EpdBus& bus, const uint8_t* fb) override;
 
   GrayscaleCapabilities grayscaleCapabilities(GrayscaleMode mode = GrayscaleMode::Overlay) const override {
     if (mode != GrayscaleMode::Overlay) return {};
@@ -50,10 +56,17 @@ class EpdiyDriver : public PanelDriver {
   void writeGrayscalePlaneStrip(EpdBus& bus, GrayPlane plane, const uint8_t* rows, uint16_t yStart,
                                 uint16_t numRows) override;
   void displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, const unsigned char* lut, bool factoryMode) override;
+  // True (a page with pictures): overlay grays at a third and two thirds of
+  // the way to the paper instead of text's darker edge levels.
+  void setOverlayFullTone(bool fullTone) override;
 
   // fast drives the changed pixels; otherwise every pixel (as Half).
   bool supportsGray16Image() const override { return true; }
   bool displayGray16Image(EpdBus& bus, const uint8_t* levels, bool turnOff, bool fast = false) override;
+  bool displayGray16ImageStart(EpdBus& bus, const uint8_t* levels, bool turnOff, bool fast, bool* consumed) override;
+  bool supportsGray16ImageWindow() const override;
+  bool displayGray16ImageWindowStart(EpdBus& bus, const uint8_t* levels, bool turnOff, bool fast, uint16_t x,
+                                      uint16_t y, uint16_t w, uint16_t h, bool* consumed) override;
   // Calibration. paths[l] = {frames toward black from white, frames back
   // toward white after them, frames toward white that clear the level};
   // paths[0] (white) holds the top-up for unchanged pixels instead: its first
@@ -71,6 +84,8 @@ class EpdiyDriver : public PanelDriver {
   // The next frame drives every pixel with GC16 (as Half).
   void requestResync(uint8_t settlePasses) override;
   void skipInitialResync() override;
+  // The next frame drives every pixel with GC16 from this frame's levels.
+  void setGlassFrame(EpdBus& bus, const uint8_t* bw) override;
 };
 
 PanelDriver& epdiyDriver();

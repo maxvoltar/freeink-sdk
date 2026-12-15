@@ -114,6 +114,8 @@ class PanelDriver {
   }
 
   // Replace this rectangle and keep all existing grayscale outside it.
+  // A software or controller window is insufficient if the waveform can
+  // still change ink outside the rectangle.
   // FreeInkDisplay validates the rectangle against the panel before calling.
   virtual bool canUpdateGrayscaleWindow() const { return false; }
   virtual bool displayGrayscaleWindow(EpdBus&, const uint8_t*, uint16_t, uint16_t, uint16_t, uint16_t) { return false; }
@@ -135,6 +137,45 @@ class PanelDriver {
     (void)levels;
     (void)turnOff;
     (void)fast;
+    return false;
+  }
+  // Deferred variant of displayGray16Image(), paired with displayFinish()
+  // like displayStart(): consume the image into the driver's own frame state
+  // inline, hand the waveform to a deferred path, and return true; false means
+  // the call completed (or drew nothing) and displayFinish() is a no-op.
+  // Drivers that consume the image inline need no framebuffer-intact window,
+  // unlike the B/W split's `fb` contract.
+  // consumed, when given, reports whether the image is on the glass or headed
+  // there; false marks an inline draw failure so the caller can fall back
+  // rather than keep a stale screen.
+  virtual bool displayGray16ImageStart(EpdBus& bus, const uint8_t* levels, bool turnOff, bool fast,
+                                       bool* consumed = nullptr) {
+    (void)fast;
+    const bool shown = displayGray16Image(bus, levels, turnOff, fast);
+    if (consumed) *consumed = shown;
+    return false;  // completed inline, not deferred
+  }
+
+  // True when displayGray16ImageWindowStart() can refresh only a rectangular
+  // window of the last 16-level image instead of the whole panel.
+  virtual bool supportsGray16ImageWindow() const { return false; }
+  // Deferred DU refresh of one window of the 16-level image. `levels` is the
+  // full-panel image as in displayGray16ImageStart(); the window's rows must be
+  // current across the full line width (the driver maps whole rows and the scan
+  // masks the columns). Return/consumed semantics match displayGray16ImageStart;
+  // unsupported drivers report consumed=false so the caller takes the full path.
+  virtual bool displayGray16ImageWindowStart(EpdBus& bus, const uint8_t* levels, bool turnOff, bool fast,
+                                              uint16_t x, uint16_t y, uint16_t w, uint16_t h,
+                                              bool* consumed = nullptr) {
+    (void)bus;
+    (void)levels;
+    (void)turnOff;
+    (void)fast;
+    (void)x;
+    (void)y;
+    (void)w;
+    (void)h;
+    if (consumed) *consumed = false;
     return false;
   }
 
@@ -269,6 +310,13 @@ class PanelDriver {
     (void)ctx;
   }
   virtual void skipInitialResync() {}
+  // The glass shows this B/W frame (for example an image left on the panel
+  // before a reboot). Drivers that track the glass level of each pixel draw
+  // the next frame from it. Default: ignored.
+  virtual void setGlassFrame(EpdBus& bus, const uint8_t* bw) {
+    (void)bus;
+    (void)bw;
+  }
   // Content-polarity hint: true while the facade is rendering inverted (dark
   // background) frames. Differential drivers idle unchanged pixels, so on a
   // dark background the residue of every white->black transition parks in the
