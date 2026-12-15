@@ -162,28 +162,24 @@ int main() {
  assert(!driver.displayGray16Image(bus,nullptr,true,false) && calls=="F");
  // fast: an unchanged image draws nothing at all.
  calls.clear();assert(driver.displayGray16Image(bus,image,true,true) && calls=="");
- // A small fast change takes DU; grey targets in it are recorded as snapped.
+ // A small fast change takes the whole-panel pass, never DU.
  image[3]=0x08;calls.clear();
- assert(driver.displayGray16Image(bus,image,true,true) && calls=="D");
- assert(frontFb[3]==0x6F && g_grayApprox && !g_glassMatchesFront);
- // The same image again converges: no changed pixels, but the approximation
- // forces a whole-panel tuned pass rather than a DU pass that drives nothing.
- calls.clear();assert(driver.displayGray16Image(bus,image,true,true) && calls=="F");
- assert(selected==&fastWave && !g_grayApprox && g_glassMatchesFront);
+ assert(driver.displayGray16Image(bus,image,true,true) && calls=="F");
+ assert(frontFb[3]==0x6F && selected==&fastWave && !g_grayApprox && g_glassMatchesFront);
  calls.clear();assert(driver.displayGray16Image(bus,image,true,true) && calls=="");  // now a true no-op
  g_glassMatchesFront=false;calls.clear();assert(driver.displayGray16Image(bus,image,true,true) && calls=="F");
  g_resyncPending=true;calls.clear();assert(driver.displayGray16Image(bus,image,true,true) && calls=="F" && selected==&MY_WAVEFORM && !g_resyncPending);
  drawError=FAILED;calls.clear();assert(!driver.displayGray16Image(bus,image,true,false));drawError=EPD_DRAW_SUCCESS;
- // Calibration table in use: the tuned mapping, DU below the boundary, tuned
- // at and above it (the boundary itself is exactly a quarter of the screen).
+ // Calibration table in use: the tuned mapping, tuned for small and large
+ // changes alike (no DU for 16-level images).
  // The B/W frames above left built-in ink on the glass, so the first
  // calibrated image clears from the recorded level, not the small-change path.
  g_tuned=true;g_glassMatchesFront=true;uint8_t direct[64]={0xB1,0xF0};
  calls.clear();assert(driver.displayGray16Image(bus,direct,true,true) && calls=="CF");
  assert(frontFb[0]==0xE4 && frontFb[1]==0xF0 && frontFb[2]==0xFF);
- for(int i=10;i<26;++i) direct[i]=0x21;  // 16 changed bytes: exactly total/4
- calls.clear();assert(driver.displayGray16Image(bus,direct,true,true) && calls=="D" && g_grayApprox);
- for(int i=30;i<47;++i) direct[i]=0x21;  // 17 new changed bytes: over the threshold
+ for(int i=10;i<26;++i) direct[i]=0x21;  // 16 changed bytes: a small change
+ calls.clear();assert(driver.displayGray16Image(bus,direct,true,true) && calls=="F" && selected==&tunedWave);
+ for(int i=30;i<47;++i) direct[i]=0x21;  // 17 more: a large change
  calls.clear();assert(driver.displayGray16Image(bus,direct,true,true) && calls=="F" && selected==&tunedWave);
  calls.clear();assert(driver.displayGray16Image(bus,direct,true,false) && calls=="CR");  // clean from white
  g_resyncPending=true;calls.clear();assert(driver.displayGray16Image(bus,direct,true,true) && calls=="F" && selected==&MY_WAVEFORM && !g_resyncPending);
@@ -222,12 +218,12 @@ int main() {
  assert(!driver.displayGray16ImageStart(bus,inlineImg,true,true,&consumed) && !consumed);
  drawError=EPD_DRAW_SUCCESS;consumed=false;inlineImg[10]=0x21;
  assert(!driver.displayGray16ImageStart(bus,inlineImg,true,true,&consumed) && consumed);
- // 16-level deferred start: small changes queue with their snap flag.
+ // 16-level deferred start: small changes queue the tuned pass too.
  taskCreateOk=1;g_passTask=0;g_passInFlight=false;g_tuned=true;
  uint8_t queued[64];memcpy(queued,direct,sizeof(queued));queued[5]=0x21;  // one gray byte changes
  calls.clear();
  assert(driver.displayGray16ImageStart(bus,queued,true,true,&consumed));
- assert(consumed && calls=="" && g_passInFlight && g_queuedDraw==Draw::Du && g_queuedGrayApprox);
+ assert(consumed && calls=="" && g_passInFlight && g_queuedDraw==Draw::Tuned && !g_queuedGrayApprox);
  completeQueuedPass();
  calls.clear();memset(queued,0x00,sizeof(queued));  // every byte changes: whole-panel tuned
  assert(driver.displayGray16ImageStart(bus,queued,true,true,&consumed));

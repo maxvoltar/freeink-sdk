@@ -332,11 +332,13 @@ bool planDraw(const RefreshMode mode, const uint32_t changed, const uint32_t tot
   return true;
 }
 
-// Which pass a 16-level image wants. `changed` counts 2-pixel bytes of
-// `total`; false when the glass already shows the image. An approximated Du
-// frame does not count: a zero-change request over one falls through to the
-// initial whole-panel pass, which redraws the snapped grey edges exactly.
-bool planGray16(const bool fast, const uint32_t changed, const uint32_t total, Draw& how) {
+// Which pass a 16-level image wants. `changed` counts 2-pixel bytes; false
+// when the glass already shows the image. A window pass that snapped grey
+// (g_grayApprox) does not count as shown: the whole-panel pass redraws it.
+// Small changes take no DU here: DU snaps grey to black or white until a later
+// whole-panel pass, so light greys go missing in the meantime, and its black is
+// deeper than the table's, which leaves visible patches.
+bool planGray16(const bool fast, const uint32_t changed, Draw& how) {
   // With the calibration table a clean (not fast) image is drawn from a
   // cleared screen, so its levels are the table's own.
   how = g_tuned ? (fast ? Draw::Tuned : Draw::TunedClean) : (fast ? Draw::Gc16Reinforced : Draw::Gc16All);
@@ -354,11 +356,6 @@ bool planGray16(const bool fast, const uint32_t changed, const uint32_t total, D
     how = g_glassMatchesFront ? Draw::TunedCleanFromFront : Draw::TunedClean;
   } else if (fast && changed == 0 && g_glassMatchesFront && !g_grayApprox) {
     return false;  // already on the glass
-  } else if (fast && changed > 0 && changed <= total / kLargeChangeDivisor) {
-    // Same small-change rule as planDraw(): interactive edits take DU on the
-    // changed pixels, and grey targets snap to their nearest tone until a
-    // whole-panel pass redraws them.
-    how = Draw::Du;
   }
   return true;
 }
@@ -818,7 +815,7 @@ bool EpdiyDriver::displayGray16Image(EpdBus& bus, const uint8_t* levels, bool tu
   const uint32_t changed = mapGray16Image(levels, approx);
   g_basePending = false;  // the image replaces any staged grayscale base
   Draw how;
-  if (!planGray16(fast, changed, geometry().bufferSize * 4, how)) return true;
+  if (!planGray16(fast, changed, how)) return true;
   const bool duApprox = how == Draw::Du && approx;
   // The renderer falls back to its B/W frame on false, which would draw over a
   // gray image the glass already shows exactly or as an accepted approximation.
@@ -841,7 +838,7 @@ bool EpdiyDriver::displayGray16ImageStart(EpdBus& bus, const uint8_t* levels, bo
   const uint32_t changed = mapGray16Image(levels, approx);
   g_basePending = false;  // the image replaces any staged grayscale base
   Draw how;
-  if (!planGray16(fast, changed, geometry().bufferSize * 4, how)) {
+  if (!planGray16(fast, changed, how)) {
     if (consumed) *consumed = true;  // the glass already shows it
     return false;
   }

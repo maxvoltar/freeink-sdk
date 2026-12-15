@@ -113,7 +113,7 @@ libs/display/epdiy`.
 | Half | Same as Full |
 | Fast | DU on changed pixels; a change over a quarter of the screen runs GC16 on the changed pixels, because DU leaves a ghost |
 | Grayscale overlay | Two extra grey levels (EPDiy levels 3 and 5) written into the front buffer, drawn with GC16 on the changed pixels |
-| 16-level image | `displayGray16Image()`: GC16 on every pixel, or on the changed pixels when `fast` |
+| 16-level image | `displayGray16Image()`: GC16 (or the calibration table) on every pixel, or on the changed pixels when `fast`; never DU, whatever the size of the change |
 
 Windowed 16-level refreshes (`displayGray16ImageWindowAsync()`) scan only the
 window's rows and never escalate to GC16 by change fraction. With a
