@@ -8,6 +8,7 @@
 #include <esp_log.h>
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
+#include <freertos/idf_additions.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
 
@@ -503,7 +504,11 @@ bool ensurePassTask() {
   if (g_passTask) return true;
   g_passDone = xSemaphoreCreateBinary();
   if (!g_passDone) return false;
-  if (xTaskCreatePinnedToCore(epdiyPassTask, "epdiy_pass", kPassStackSize, nullptr, 2, &g_passTask, 0) != pdPASS) {
+  // Stack in PSRAM, as EPDiy's epd_prep workers have theirs: internal DMA memory
+  // is what Wi-Fi needs to join, and 4 KB less of it made joins time out.
+  if (xTaskCreatePinnedToCoreWithCaps(epdiyPassTask, "epdiy_pass", kPassStackSize, nullptr, 2, &g_passTask, 0,
+                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS &&
+      xTaskCreatePinnedToCore(epdiyPassTask, "epdiy_pass", kPassStackSize, nullptr, 2, &g_passTask, 0) != pdPASS) {
     vSemaphoreDelete(g_passDone);
     g_passDone = nullptr;
     return false;
