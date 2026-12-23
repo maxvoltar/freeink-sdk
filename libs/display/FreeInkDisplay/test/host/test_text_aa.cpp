@@ -152,8 +152,52 @@ static void testWindowTransitions() {
   assert(grayMask == 0);
 }
 
+#if FREEINK_DEVICE_X4PRO
+// UI frames: light gray stays gray, dark gray goes black, and a gray that stays
+// is held. Codes (high, low): 00 black, 01 gray, 10 hold, 11 white.
+static void testUiGray() {
+  freeink::X4ProTextAa aa;
+  aa.allocate(true, 1, 1);
+  // Pixels from the left: black, white, light gray, dark gray, then white.
+  const uint8_t base = 0x4f, lsb = 0x10, msb = 0x30;
+  const auto frame = [&](uint8_t b, uint8_t l, uint8_t m) {
+    aa.begin(&b);
+    aa.stage(0, &l, 0, 1);
+    aa.stage(1, &m, 0, 1);
+    assert(aa.compose(freeink::TextPass::UiGray));
+  };
+  frame(base, lsb, msb);
+  assert(aa.high()[0] == 0x4f && aa.low()[0] == 0x6f);
+  aa.finish(20, -19, 0, -22);
+  assert(aa.ink()[0] == 0xb0);
+
+  // The same frame again: the light gray and the white hold, black is driven.
+  frame(base, lsb, msb);
+  assert(aa.high()[0] == 0x6f && aa.low()[0] == 0);
+  aa.finish(20, -19, 0, -22);
+  assert(aa.ink()[0] == 0xb0);  // a held gray is still ink
+
+  // The light gray turns white: it is driven, not held.
+  frame(0x6f, 0x10, 0x10);
+  assert(aa.high()[0] == 0x6f && aa.low()[0] == 0x20);
+  aa.finish(20, -19, 0, -22);
+
+  // A B/W window forgets which grays are shown: the next gray is driven.
+  frame(base, lsb, msb);
+  aa.finish(20, -19, 0, -22);
+  const uint8_t same = 0x4f;
+  assert(aa.beginWindow(&same, 0, 0, 1, 1));
+  aa.finish(20, -19, 0, -22);
+  frame(base, lsb, msb);
+  assert((aa.low()[0] & 0x20) && !(aa.high()[0] & 0x20));
+}
+#endif
+
 int main() {
   testHistory();
   testWindowTransitions();
+#if FREEINK_DEVICE_X4PRO
+  testUiGray();
+#endif
   puts("Text AA: scalar parity across 400 pages and all charge/median/code combinations passed");
 }

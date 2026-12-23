@@ -106,6 +106,30 @@ constexpr TextWaveform kProPeriodic = {{0x00, 0x01, 0x04, 0x01, 0x02, 0x01, 0x00
                                        {{0x2A, 0xA0}, {0x02, 0x00}, {0x58, 0x00}, {0x55, 0x40}}};
 #endif
 
+#if FREEINK_DEVICE_X4PRO
+// UI frames (setUiOnePassGray), 23 frames: white W22 with an idle first
+// frame, black B20, hold idle, and one light gray from a full white reset,
+// W21 then B2, so the previous screen cannot show through it.
+constexpr TextWaveform kUiGray = {{0x00, 0x01, 0x03, 0x02, 0x01, 0x01, 0x00, 0x06, 0x08, 0x02, 0x00, 0x01},
+                                  {{0x2A, 0xA8}, {0x00, 0x00}, {0xAA, 0xA4}, {0x15, 0x50}}};
+
+// Charge doses (black, gray, hold, white) of a TextWaveform, black positive.
+void waveformDoses(const TextWaveform& waveform, int doses[4]) {
+  for (unsigned r = 0; r < 4; ++r) {
+    int dose = 0;
+    for (unsigned g = 0; g < 2; ++g) {
+      const uint8_t* group = waveform.timing + 6 * g;
+      for (unsigned phase = 0; phase < 4; ++phase) {
+        const unsigned level = (waveform.level[r][g] >> (6 - 2 * phase)) & 3;
+        const int frames = group[1 + phase] * group[5];
+        dose += level == 1 ? frames : level == 2 ? -frames : 0;
+      }
+    }
+    doses[3 - r] = dose;  // rows are white, hold, gray, black
+  }
+}
+#endif
+
 // OEM XTF_PRE_BW_MID conditioning waveform. Each row is command-prefixed:
 // byte 0 selects LUT register 0x20..0x24 and the remaining 42 bytes are data.
 // It runs over equal B/W planes immediately before the short AA waveform so
@@ -208,6 +232,7 @@ void Uc8179Driver::initController(EpdBus& bus) {
   _grayRefreshedOnce = false;
   _bwPlanesSynced = false;
   _textAaRestoreOwed = false;
+  _uiFrameOnPanel = false;
   _grayBaseValid = false;
   _absoluteGrayPlanes = false;
 }
@@ -327,9 +352,10 @@ void Uc8179Driver::restoreTextAaBaseline(EpdBus& bus, bool needOldPlane) {
 }
 
 void Uc8179Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
-  // Leaving the reader: the first fast B/W screen after a text AA page runs one
-  // clean (Half) refresh, which clears the page's ghost from the new screen.
-  if (mode == RefreshMode::Fast && _textAaRestoreOwed && !_readerRefresh) mode = RefreshMode::Half;
+  // Leaving the reader: the first fast B/W screen after a text AA book page
+  // runs one clean (Half) refresh, which clears the page's ghost from the new
+  // screen. After a UI frame it keeps the non-flashing transition.
+  if (mode == RefreshMode::Fast && _textAaRestoreOwed && !_readerRefresh && !_uiFrameOnPanel) mode = RefreshMode::Half;
   restoreTextAaBaseline(bus, mode == RefreshMode::Fast);
   // CrossPoint's whole-plane text-AA path calls ordinary displayBuffer(FAST)
   // for its B/W base. After an AA page, route that base through stock's
@@ -480,12 +506,20 @@ bool Uc8179Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t*, 
 }
 
 bool Uc8179Driver::startBw(EpdBus& bus, const uint8_t* fb, RefreshMode mode, bool turnOff, bool window) {
-  // Leaving the reader: the first fast B/W screen after a text AA page runs one
-  // clean (Half) refresh, which clears the page's ghost from the new screen.
-  if (mode == RefreshMode::Fast && _textAaRestoreOwed && !_readerRefresh) mode = RefreshMode::Half;
+  // As in display(): a Half refresh after a book page, not after a UI frame.
+  if (mode == RefreshMode::Fast && _textAaRestoreOwed && !_readerRefresh && !_uiFrameOnPanel) mode = RefreshMode::Half;
   restoreTextAaBaseline(bus, mode == RefreshMode::Fast);
   _textAa.invalidate();
+  // A plain white Direct frame (setUiOnePassGray) is a clean start: a Fast
+  // frame may follow it as a partial from white, with no flash of its own.
+  const bool whiteOnPanel = _directGrayOnPanel && _directWhiteOnPanel;
   restoreBwConfiguration(bus);
+  _directGrayOnPanel = false;  // configuration may already be restored (see displayGray)
+  if (whiteOnPanel && mode == RefreshMode::Fast) {
+    bus.fillPlane(CMD_DTM1, 0xFF, _tresH, _wb);
+    _oldPlaneValid = true;
+    _needFullClear = false;
+  }
   _absoluteInput = false;
   _directGrayPass = false;
   _directGrayPlanes = 0;
@@ -608,6 +642,7 @@ void Uc8179Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
 void Uc8179Driver::requestResync(uint8_t settlePasses) {
   _textAa.invalidate();
   _textAaRestoreOwed = false;
+  _uiFrameOnPanel = false;
   _absoluteInput = false;
   _directGrayPass = false;
   _directGrayPlanes = 0;
@@ -620,6 +655,7 @@ void Uc8179Driver::skipInitialResync() { _needFullClear = false; }
 void Uc8179Driver::deepSleep(EpdBus& bus) {
   _textAa.invalidate();
   _textAaRestoreOwed = false;
+  _uiFrameOnPanel = false;
   _directGrayOnPanel = false;
   _directBaseValid = false;
   _absoluteInput = false;
@@ -704,14 +740,24 @@ void Uc8179Driver::preconditionGrayscale(EpdBus& bus, uint16_t x, uint16_t y, ui
 
 void Uc8179Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMode mode, RefreshMode fallback,
                                   bool turnOff) {
-  if (mode == GrayscaleMode::Overlay && _readerRefresh && _textAa.ready()) {
+  if (mode == GrayscaleMode::Overlay && textAaRefresh()) {
+    // The one-pass waveform drives every pixel to its target from any state, so
+    // a UI frame after a clean Direct frame needs no clear of its own. A book
+    // page needs a white one: its waveform does not reset grays.
+    const bool cleanOnPanel = _directGrayOnPanel && (!_readerRefresh || _directWhiteOnPanel);
     restoreBwConfiguration(bus);
+    _directGrayOnPanel = false;
     _directGrayPass = false;
     _directGrayPlanes = 0;
-    if (fallback != RefreshMode::Fast || _needFullClear) {
+    if (fallback == RefreshMode::Fast && _needFullClear && cleanOnPanel) {
+      if (_readerRefresh) _textPolicy.gcDone();
+    } else if (!_readerRefresh && (fallback != RefreshMode::Fast || _needFullClear)) {
+      display(bus, fb, nullptr, fallback, false);  // UI frames have no clean pass
+    } else if (fallback != RefreshMode::Fast || _needFullClear) {
       // Stock runs a full refresh asked for inside the reader as the clean
       // text pass, which needs the shown page; otherwise it is an OTP GC.
-      if (!_needFullClear && _textAa.onPanel()) {
+      // After a UI frame it stays a GC, which clears the UI's ghost.
+      if (!_needFullClear && _textAa.onPanel() && !_uiFrameOnPanel) {
         _textPolicy.requestClean();
       } else {
         display(bus, fb, nullptr, fallback, false);
@@ -824,9 +870,15 @@ void Uc8179Driver::writeGrayscalePlaneStrip(EpdBus& bus, GrayPlane plane, const 
 // One-pass text page as stock firmware 26120701 runs it. Normal pages hold
 // unchanged white and black; every fourth page gives held white two frames;
 // a full refresh requested inside the reader becomes the DC-balanced clean
-// pass; the page after an OTP GC uses the first-page waveform.
+// pass; the page after an OTP GC uses the first-page waveform. UI frames
+// (setUiOnePassGray, X4 Pro) use kUiGray and leave the page policy alone.
 void Uc8179Driver::displayTextPage(EpdBus& bus, bool turnOff) {
   using Page = TextPagePolicy::Page;
+#if FREEINK_DEVICE_X4PRO
+  const bool ui = !_readerRefresh;
+#else
+  constexpr bool ui = false;
+#endif
   const Page page = _textPolicy.next();
   // The UC8179 rows are stock's conversions of these profiles; stock takes
   // the charge doses from the profiles themselves.
@@ -840,12 +892,15 @@ void Uc8179Driver::displayTextPage(EpdBus& bus, bool turnOff) {
     if (page == Page::Periodic) waveform = &kProPeriodic;
   }
 #endif
+#if FREEINK_DEVICE_X4PRO
+  if (ui) waveform = &kUiGray;
+#endif
   const uint8_t* profile = page == Page::Clean      ? kTextUc8279Clean
                            : page == Page::First    ? kTextUc8279First
                            : page == Page::Periodic ? kTextUc8279Periodic
                                                     : kTextUc8279Normal;
-  const uint8_t vcom = TextPagePolicy::defaultVcom(page) ? _vcomDc : TextPagePolicy::textVcom(_vcomDc);
-  if (!_textAa.compose(TextPagePolicy::pass(page))) {
+  const uint8_t vcom = ui || TextPagePolicy::defaultVcom(page) ? _vcomDc : TextPagePolicy::textVcom(_vcomDc);
+  if (!_textAa.compose(ui ? TextPass::UiGray : TextPagePolicy::pass(page))) {
     _textAaRestoreOwed = false;
     _textAa.invalidate();
     _needFullClear = true;
@@ -883,9 +938,16 @@ void Uc8179Driver::displayTextPage(EpdBus& bus, bool turnOff) {
   // Like stock, update the charge history while the waveform runs. Both
   // planes are already in controller RAM; a failed refresh discards it.
   int doses[4];
-  textProfileDoses(profile, doses);
+  if (ui) {
+#if FREEINK_DEVICE_X4PRO
+    waveformDoses(*waveform, doses);
+#endif
+  } else {
+    textProfileDoses(profile, doses);
+    _textPolicy.shown(page);
+  }
   _textAa.finish(doses[0], doses[1], doses[2], doses[3]);
-  _textPolicy.shown(page);
+  _uiFrameOnPanel = ui;
   _grayRefreshedOnce = true;
   _needFullClear = false;
   _oldPlaneValid = false;
@@ -935,6 +997,8 @@ void Uc8179Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, con
     bus.cmd(CMD_DISPLAY_REFRESH);
     bus.waitBusy(" 8179_DIRECT_GRAY_DRF");
     _directGrayOnPanel = true;
+    _directWhiteOnPanel = _uiOnePassGray && fb != nullptr;
+    for (uint32_t i = 0; _directWhiteOnPanel && i < _bufferSize; ++i) _directWhiteOnPanel = fb[i] == 0xFF;
     _directBaseValid = _grayBase != nullptr && fb != nullptr;
     if (_directBaseValid) memcpy(_grayBase, fb, _bufferSize);
     _directGrayPass = false;
@@ -947,6 +1011,15 @@ void Uc8179Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, con
       bus.cmd(CMD_POWER_OFF);
       bus.waitBusy(" 8179_direct_POF");
       _isScreenOn = false;
+    } else if (_uiOnePassGray) {
+      // Leave the Direct configuration while the finished frame is on screen,
+      // so the next frame (usually a one-pass UI frame) does not wait for the
+      // reset and power-on.
+      const bool baseValid = _directBaseValid;
+      restoreBwConfiguration(bus);
+      _directGrayOnPanel = true;
+      _directBaseValid = baseValid;
+      powerOn(bus, " 8179_direct_exit_PON");
     }
     return;
   }
