@@ -14,7 +14,10 @@ namespace freeink {
 //   HoldBlack: as Normal, and black that stays black.
 //   Periodic:  white that stays white, hot or not; black is driven.
 //   Clean:     nothing holds.
-enum class TextPass : uint8_t { Normal, HoldBlack, Periodic, Clean };
+//   UiGray:    X4 Pro UI frames (setUiOnePassGray): only light gray stays
+//              gray (dark gray goes black), and a pixel that stays gray holds.
+//              Other builds compose it as Normal.
+enum class TextPass : uint8_t { Normal, HoldBlack, Periodic, Clean, UiGray };
 
 // Which one-pass waveform the next text page uses, as stock firmware
 // 26120701 picks it: the clean pass when a full refresh was asked for with
@@ -72,7 +75,12 @@ inline void textProfileDoses(const uint8_t* profile, int doses[4]) {
 // Full-target text path: black, one AA gray, and charge-aware white.
 class X4ProTextAa {
 public:
-  ~X4ProTextAa() { free(_storage); }
+  ~X4ProTextAa() {
+    free(_storage);
+#if FREEINK_DEVICE_X4PRO
+    free(_gray);
+#endif
+  }
   X4ProTextAa() = default;
   X4ProTextAa(const X4ProTextAa &) = delete;
   X4ProTextAa &operator=(const X4ProTextAa &) = delete;
@@ -85,6 +93,10 @@ public:
     if (size != _size) {
       free(_storage);
       _storage = nullptr;
+#if FREEINK_DEVICE_X4PRO
+      free(_gray);
+      _gray = nullptr;
+#endif
     }
     _wb = widthBytes;
     _h = height;
@@ -119,6 +131,7 @@ public:
   const uint8_t *ink() const { return _storage + _size * 3; }
   void invalidate() {
     _active = _onPanel = _history = _chargeValid = _paged = _pageValid = false;
+    _grayValid = _grayFrame = false;
     _window = {};
     _median = 0;
     _rows[0] = _rows[1] = 0;
@@ -162,6 +175,7 @@ public:
                static_cast<uint8_t>(0xff >> (x % 8)),
                static_cast<uint8_t>(0xff << (7 - lastPixel % 8))};
     _active = true;
+    _grayValid = false;
     auto* lo = _storage + _size;
     auto* hi = _storage + _size * 2;
     auto* ink = _storage + _size * 3;
@@ -194,6 +208,11 @@ public:
     if (!_active || _failed || _rows[0] != _h || _rows[1] != _h)
       return false;
     _paged = false;
+#if FREEINK_DEVICE_X4PRO
+    if (pass == TextPass::UiGray) return composeUiGray();
+#else
+    if (pass == TextPass::UiGray) pass = TextPass::Normal;
+#endif
     if (pass != TextPass::Normal && !_holdGray) return composePass(pass);
     auto *lo = _storage + _size;
     auto *hi = _storage + _size * 2;
@@ -246,10 +265,17 @@ public:
           ink[i] = static_cast<uint8_t>(~_storage[_size * 13 + i]);
           _storage[i] = static_cast<uint8_t>(~_storage[_size * 14 + i]);
         } else {
-          ink[i] = ~hi;
+          // A held gray pixel is sent as hold (high set) but is still ink.
+#if FREEINK_DEVICE_X4PRO
+          const uint8_t heldGray = _grayFrame ? _gray[i] : 0;
+#else
+          constexpr uint8_t heldGray = 0;
+#endif
+          ink[i] = static_cast<uint8_t>(~hi | heldGray);
           // The B/W baseline treats gray as white, while ink includes gray.
           // Together they distinguish gray from both solid colors in later windows.
           _storage[i] = hi | lo;
+          if (heldGray) whitePlane[i] = static_cast<uint8_t>(hi & ~heldGray);
         }
       } else {
         whitePlane[i] = ~ink[i];  // B/W cleanup needs the whole shown baseline.
@@ -309,6 +335,8 @@ public:
     _history = _chargeValid = _onPanel = true;
     // A window changes the page without updating the pass planes.
     _pageValid = _paged && _window.endRow == 0;
+    _grayValid = _grayFrame && _window.endRow == 0;
+    _grayFrame = false;
   }
 
 private:
@@ -344,6 +372,44 @@ private:
     _paged = true;
     return true;
   }
+
+#if FREEINK_DEVICE_X4PRO
+  // compose() for UI frames (TextPass::UiGray), as Normal but with fewer grays
+  // and held gray. Each drive of a gray pixel leaves charge in the glass, and a
+  // UI gray that is redrawn on every frame would build up a lasting ghost.
+  bool composeUiGray() {
+    auto* lo = _storage + _size;
+    auto* hi = _storage + _size * 2;
+    const auto* ink = _storage + _size * 3;
+    const auto* hot = _storage + _size * 12;
+    uint8_t* shown = grayPlane();
+    const bool holdGray = shown && _grayValid;
+    _grayFrame = shown != nullptr;
+    _grayValid = false;
+    for (uint32_t i = 0; i < _size; ++i) {
+      const uint8_t anyGray = lo[i] | hi[i];
+      const uint8_t gray = static_cast<uint8_t>(hi[i] & ~lo[i]);  // light gray only
+      const uint8_t steady = holdGray ? static_cast<uint8_t>(gray & shown[i]) : 0;
+      if (shown) shown[i] = gray;
+      const uint8_t white = static_cast<uint8_t>(_storage[i] & ~anyGray);
+      uint8_t hold = _history ? static_cast<uint8_t>(white & ~ink[i]) : 0;
+      if (_chargeValid) hold &= static_cast<uint8_t>(~hot[i]);
+      // Codes (high, low): 00 black, 01 gray, 10 hold, 11 white.
+      lo[i] = static_cast<uint8_t>((gray & ~steady) | (white & ~hold));
+      hi[i] = static_cast<uint8_t>(white | steady);
+    }
+    return true;
+  }
+
+  // The light gray shown by the last UI frame; allocated by the first one.
+  uint8_t* grayPlane() {
+#if defined(BOARD_HAS_PSRAM)
+    if (!_gray && ready())
+      _gray = static_cast<uint8_t*>(heap_caps_malloc(_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+#endif
+    return _gray;
+  }
+#endif
 
   // finish() for setHoldGray(true): record the page now on the panel; no charge.
   void finishHoldGray(uint8_t* ink, uint8_t* whitePlane) {
@@ -386,6 +452,9 @@ private:
  }
 
   uint8_t *_storage = nullptr;
+#if FREEINK_DEVICE_X4PRO
+  uint8_t *_gray = nullptr;
+#endif
   uint32_t _size = 0;
   uint16_t _wb = 0, _h = 0;
   uint16_t _rows[2] = {};
@@ -393,6 +462,7 @@ private:
   bool _enabled = false;
   bool _active = false, _onPanel = false, _history = false,
        _chargeValid = false, _failed = false, _holdGray = false,
-       _paged = false, _pageValid = false, _passHoldsGray = false;
+       _paged = false, _pageValid = false, _passHoldsGray = false,
+       _grayValid = false, _grayFrame = false;
 };
 } // namespace freeink

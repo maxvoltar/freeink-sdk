@@ -325,6 +325,8 @@ class FreeInkDisplay {
   void requestResync(uint8_t settlePasses = 0);
   // True while book pages are presented (see PanelDriver::setReaderRefresh).
   void setReaderRefresh(bool reading);
+  // UI gray frames take a one-pass waveform (see PanelDriver::setUiOnePassGray).
+  void setUiOnePassGray(bool onePass);
   // True asks overlay passes for every gray level (see PanelDriver::setOverlayFullTone).
   void setOverlayFullTone(bool fullTone);
   // One-shot work to run while the next display call's page-turn waveform

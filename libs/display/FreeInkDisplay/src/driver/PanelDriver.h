@@ -291,6 +291,12 @@ class PanelDriver {
   virtual void requestResync(uint8_t settlePasses) { (void)settlePasses; }
   // True while the host presents book pages; drivers with a reading waveform use it.
   virtual void setReaderRefresh(bool reading) { (void)reading; }
+  // True sends every Overlay gray frame outside setReaderRefresh(true) through
+  // a driver's one-pass black/gray/white waveform where it has one: fewer
+  // gray tones (on the UC8179, dark gray shows as black), no separate B/W
+  // pass. Such a driver may also skip the clean before a frame that follows a
+  // plain white Direct frame.
+  virtual void setUiOnePassGray(bool onePass) { (void)onePass; }
   // True asks overlay passes for every gray level the masks carry, where a
   // driver otherwise renders them with fewer levels in less time.
   virtual void setOverlayFullTone(bool fullTone) { (void)fullTone; }

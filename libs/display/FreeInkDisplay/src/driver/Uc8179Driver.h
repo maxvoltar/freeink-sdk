@@ -68,6 +68,7 @@ class Uc8179Driver : public PanelDriver {
   PanelGeometry geometry() const override;
 
   void setReaderRefresh(bool reading) override { _readerRefresh = reading; }
+  void setUiOnePassGray(bool onePass) override { _uiOnePassGray = onePass; }
   void begin(EpdBus& bus) override;
   void deepSleep(EpdBus& bus) override;
   void refreshVcom(EpdBus& bus) override;
@@ -97,11 +98,11 @@ class Uc8179Driver : public PanelDriver {
   // then sends plane0 -> DTM 0x10 and plane1 -> DTM 0x13. X4 Pro reader text
   // instead stages strips for the combined one-pass waveform.
   void displayGrayscaleBase(EpdBus& bus, const uint8_t* fb, RefreshMode fallback, bool turnOff) override;
-  bool supportsDeferredGrayscaleBase() const override { return !(_readerRefresh && _textAa.ready()); }
+  bool supportsDeferredGrayscaleBase() const override { return !textAaRefresh(); }
   bool displayGrayscaleBaseStart(EpdBus& bus, const uint8_t* fb, RefreshMode fallback, bool turnOff) override;
   void preconditionGrayscale(EpdBus& bus, uint16_t x, uint16_t y, uint16_t w, uint16_t h) override;
   GrayscaleCapabilities grayscaleCapabilities(GrayscaleMode mode = GrayscaleMode::Overlay) const override {
-    if (mode == GrayscaleMode::Overlay && _readerRefresh && _textAa.ready())
+    if (mode == GrayscaleMode::Overlay && textAaRefresh())
       return {GrayscaleEncoding::OverlayMasks, GrayscaleBase::Combined, true, false, false};
     if (mode == GrayscaleMode::Absolute || mode == GrayscaleMode::Direct)
       return {GrayscaleEncoding::AbsolutePlanes,
@@ -120,6 +121,14 @@ class Uc8179Driver : public PanelDriver {
  private:
   X4ProTextAa _textAa;
   bool _readerRefresh = false;
+  bool _uiOnePassGray = false;  // setUiOnePassGray: UI frames take the one-pass text path too
+  // Overlay frames run a one-pass black/gray/white waveform: book pages, and
+  // UI frames when enabled.
+  bool textAaRefresh() const { return (_readerRefresh || _uiOnePassGray) && _textAa.ready(); }
+  // The one-pass frame on the panel is a UI frame, not a book page. Written by
+  // every one-pass frame; valid while one is on the panel (_textAa.onPanel()
+  // or _textAaRestoreOwed).
+  bool _uiFrameOnPanel = false;
   // X4 Pro / X4C: registers, VCOM and one-pass text policy of stock firmware
   // 26120701. The C3 X4 keeps the older stock behaviour.
   bool _s3Stock = false;
@@ -189,6 +198,10 @@ class Uc8179Driver : public PanelDriver {
   // _grayBase holds the B/W base of the Direct frame on the panel (white where it
   // is white, black under every gray), for a following overlay frame to start from.
   bool _directBaseValid = false;
+  // The Direct frame on the panel is plain white (with setUiOnePassGray): a
+  // book page or a B/W frame may follow it without a clean of its own, as a
+  // UI frame may follow any Direct frame.
+  bool _directWhiteOnPanel = false;
   bool _directGrayConfigured = false;
   uint8_t _directGrayPlanes = 0;
 
