@@ -10,7 +10,7 @@ source=(root/'src/driver/EpdiyDriver.cpp').read_text()
 ns=source[source.index('constexpr uint8_t kInkLevel'):source.index('}  // namespace')]
 a=source.index('void EpdiyDriver::display(')
 b=source.index('void EpdiyDriver::copyGrayscaleLsb(',a)
-g=source.index('void EpdiyDriver::redrawInkNextFrame(')
+g=source.index('void EpdiyDriver::holdInkNextFrame(')
 gray=source[g:source.index('PanelDriver& epdiyDriver()',g)]
 code=r'''
 #include <cassert>
@@ -131,7 +131,7 @@ struct EpdiyDriver {
  bool displayStart(EpdBus&,const uint8_t*,const uint8_t*,RefreshMode,bool);
  void displayFinish(EpdBus&,const uint8_t*);
  bool displayGray16Image(EpdBus&,const uint8_t*,bool,bool,bool=false);
- void redrawInkNextFrame();
+ void holdInkNextFrame();
  bool displayGray16ImageStart(EpdBus&,const uint8_t*,bool,bool,bool*);
 };
 static EpdiyDriver& epdiyDriver(){static EpdiyDriver d;return d;}
@@ -262,24 +262,22 @@ int main() {
  completeQueuedPass();
  const uint8_t readOnly[64]={0x21};
  assert(driver.displayGray16Image(bus,readOnly,true,false,true) && frontFb[0]==0x12);
- // Redraw ink: ink that stays starts from level 1 (2 for level 1 itself), white
- // and pixels turning white keep their start, and black from level 1 is
- // cleared, then drawn. The table is put back after the draw.
+ // Held ink: the draw gets the table without the black-to-black steps, every
+ // pixel keeps its recorded start, and the table is put back after it.
  taskCreateOk=0;g_passTask=0;g_passInFlight=false;waitPass();
- for(int l=0;l<16;++l){g_tunedPaths[l][0]=l==15?10:3;g_tunedPaths[l][1]=0;g_tunedPaths[l][2]=l==14?11:8;}
- memset(tunedSteps,0,sizeof(tunedSteps));for(int f=0;f<11;++f)tunedSteps[f*64+15*4]=0x20;  // level 1 to white
+ for(int f=0;f<32;++f)tunedSteps[f*64]=0xE4;
  uint8_t before[sizeof(tunedSteps)];memcpy(before,tunedSteps,sizeof(before));
- uint8_t ink[64]={0xFF,0xE5,0x00,0xF0};  // black x2, inks 14 and 5, white x2, black and white
- assert(driver.displayGray16Image(bus,ink,true,true));
- memcpy(backFb,frontFb,sizeof(backFb));backFb[2]=0xF0;  // one white pixel was black
- ink[40]=0x10;driver.redrawInkNextFrame();calls.clear();
+ uint8_t ink[64]={0xFF,0xE5,0x00,0xF0};
+ assert(driver.displayGray16Image(bus,ink,true,true) && drawnSteps[0]==0xE4);
+ memcpy(backFb,frontFb,sizeof(backFb));
+ ink[40]=0x10;driver.holdInkNextFrame();calls.clear();
  assert(driver.displayGray16Image(bus,ink,true,true) && calls=="F" && selected==&tunedWave);
- assert(drawnFrom[0]==0x11 && drawnFrom[1]==0x12 && drawnFrom[2]==0xF0 && drawnFrom[3]==0xF1);
- for(int f=0;f<32;++f) assert(((drawnSteps[f*64]>>4)&3)==(f<11?2:f<21?1:0));
+ assert(!memcmp(drawnFrom,backFb,sizeof(backFb)));
+ for(int f=0;f<32;++f) assert(drawnSteps[f*64]==0x24);
  assert(!memcmp(tunedSteps,before,sizeof(before)));
  // Once only, and not for an inverted image.
- memcpy(backFb,frontFb,sizeof(backFb));ink[41]=0x10;assert(driver.displayGray16Image(bus,ink,true,true) && drawnFrom[0]==0x00);
- driver.redrawInkNextFrame();assert(driver.displayGray16Image(bus,ink,true,true,true) && !memcmp(drawnFrom,backFb,sizeof(backFb)));
+ ink[41]=0x10;assert(driver.displayGray16Image(bus,ink,true,true) && drawnSteps[0]==0xE4);
+ driver.holdInkNextFrame();assert(driver.displayGray16Image(bus,ink,true,true,true) && drawnSteps[0]==0xE4);
  g_tuned=false;
  assert(driver.displayGray16Image(bus,readOnly,true,false,true) && frontFb[0]==(kInkLevel[13] | (kInkLevel[14]<<4)));
  puts("EPDiy refresh policy: DU small changes, deferred start/finish, gray16 snap convergence, thresholds and cleanup passed");

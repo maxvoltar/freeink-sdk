@@ -1080,8 +1080,8 @@ bool FreeInkDisplay::displayGray16ImageAsync(const uint8_t* levels, bool turnOff
   return consumed;
 }
 
-void FreeInkDisplay::redrawInkNextFrame() {
-  if (_driver && _driver->supportsGray16Image()) _driver->redrawInkNextFrame();
+void FreeInkDisplay::holdInkNextFrame() {
+  if (_driver && _driver->supportsGray16Image()) _driver->holdInkNextFrame();
 }
 
 bool FreeInkDisplay::setGray16Levels(const uint8_t (*paths)[3]) {
