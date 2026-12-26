@@ -20,6 +20,7 @@
 #define LOG_ERR ESP_LOGE
 #endif
 
+#include <algorithm>
 #include <cstring>
 
 extern "C" {
@@ -274,13 +275,47 @@ enum class Draw : uint8_t {
                         // turning white is cleared from its recorded level
   Du,           // changed pixels driven straight to black/white, unchanged black and white topped up: a few
                 // frames, grey lands as its nearest tone
+  Gc16Area,     // the full table on every pixel of g_area, unchanged ones included (the sleep clock's minute)
 };
+
+// Set by epdiyGc16AreaNextFrame(): the next frame drives every pixel of g_area with the full table.
+bool g_gc16AreaOnce = false;
+EpdRect g_area = {};
+
+bool planArea(Draw& how) {
+  if (!g_gc16AreaOnce) return false;
+  g_gc16AreaOnce = false;
+  g_resyncPending = false;
+  g_firstFrameAllPixels = false;
+  how = Draw::Gc16Area;
+  return true;
+}
+
+// Every pixel of g_area from what the glass shows, as epd_hl_update_screen_full() does for the
+// whole panel: a pixel that stays the same still gets the table's clearing pulses.
+enum EpdDrawError updateAreaFull(const int temperature) {
+  const int height = epd_height();
+  const int columnBytes = epd_width() / 2;
+  epd_difference_image_cropped(g_hl.front_fb, g_hl.back_fb, epd_full_screen(), g_hl.difference_fb, g_hl.dirty_lines,
+                               g_hl.dirty_columns);
+  for (int y = 0; y < height; ++y) g_hl.dirty_lines[y] = y >= g_area.y && y < g_area.y + g_area.height;
+  memset(g_hl.dirty_columns, 0, columnBytes);
+  const int from = std::max(0, g_area.x / 2), to = std::min(columnBytes, (g_area.x + g_area.width + 1) / 2);
+  if (to > from) memset(g_hl.dirty_columns + from, 0xFF, to - from);
+  const enum EpdDrawError err =
+      epd_draw_base(epd_full_screen(), g_hl.difference_fb, epd_full_screen(),
+                    static_cast<EpdDrawMode>(MODE_PACKING_1PPB_DIFFERENCE | MODE_GC16),
+                    temperature, g_hl.dirty_lines, g_hl.dirty_columns, g_hl.waveform, NULL);
+  if (err == EPD_DRAW_SUCCESS) memcpy(g_hl.back_fb, g_hl.front_fb, static_cast<size_t>(columnBytes) * height);
+  return err;
+}
 
 // Which pass a B/W request wants. `changed` counts 8-pixel groups of `total`;
 // false when the glass already shows the frame and nothing needs driving.
 // Full and Half drive every pixel (driving only the changed ones left traces
 // of earlier frames); a small Fast change takes DU on the changed pixels.
 bool planDraw(const RefreshMode mode, const uint32_t changed, const uint32_t total, Draw& how) {
+  if (planArea(how)) return true;
   how = mode == RefreshMode::Fast ? Draw::Gc16Reinforced : Draw::Gc16All;
   if (g_firstFrameAllPixels || g_resyncPending) {
     how = g_firstFrameAllPixels ? Draw::Gc16Clean : Draw::Gc16All;
@@ -305,6 +340,7 @@ bool planDraw(const RefreshMode mode, const uint32_t changed, const uint32_t tot
 // whole-panel pass, so light greys go missing in the meantime, and its black is
 // deeper than the table's, which leaves visible patches.
 bool planGray16(const bool fast, const uint32_t changed, Draw& how) {
+  if (planArea(how)) return true;
   // With the calibration table a clean (not fast) image is drawn from a
   // cleared screen, so its levels are the table's own.
   how = g_tuned ? (fast ? Draw::Tuned : Draw::TunedClean) : (fast ? Draw::Gc16Reinforced : Draw::Gc16All);
@@ -424,6 +460,8 @@ bool drawFront(Draw how, const bool grayApprox = false) {
                     : epd_hl_update_screen(&g_hl, MODE_GC16, temperature);
       case Draw::Gc16All:
         return epd_hl_update_screen_full(&g_hl, MODE_GC16, temperature);
+      case Draw::Gc16Area:
+        return updateAreaFull(temperature);
       case Draw::Gc16Clean: {
         // Drive every pixel to white with the full GC16 table first, as the
         // boot splash does, then draw the frame from white.
@@ -440,8 +478,18 @@ bool drawFront(Draw how, const bool grayApprox = false) {
     // A line-stream fault aborts the waveform partway, leaving pixels half
     // driven. EPDiy only records a frame as drawn when it succeeds, so running
     // it again drives the same pixels from their recorded level to the target.
-    LOG_ERR(TAG, "line stream fault; redrawing frame");
+    //
+    // At full speed the redraw faults on the same rows again: the 64K pixel-pair
+    // table is in PSRAM, and a busy picture drawn over another (many different
+    // pairs) misses the cache until the line producers fall behind the scan,
+    // about 640 of 688 rows in (Metalio E-Ink4-Plus, 12/2026). Redraw it with a
+    // 20% slower scan: the producers keep up, and each phase lasts a little
+    // longer (about 13.7 ms against the 12 ms minimum).
+    LOG_ERR(TAG, "line stream fault; redrawing frame with a slower scan");
+    const int busMHz = epd_get_display()->bus_speed;
+    epd_set_lcd_pixel_clock_MHz(busMHz * 4 / 5);
     err = run();
+    epd_set_lcd_pixel_clock_MHz(busMHz);
     // Still failing: drive every pixel on the next frame.
     if (err != EPD_DRAW_SUCCESS) {
       g_resyncPending = true;
@@ -454,7 +502,7 @@ bool drawFront(Draw how, const bool grayApprox = false) {
   // The rails drop kPowerHoldUs after the last frame (see kPowerHoldUs).
   if (!g_powerOffTimer || esp_timer_start_once(g_powerOffTimer, kPowerHoldUs) != ESP_OK) powerOffLocked();
   static const char* const kDrawNames[] = {"GC16 reinforced", "GC16 all", "GC16 clean", "tuned", "tuned clean",
-                                           "tuned clean from front", "DU"};
+                                           "tuned clean from front", "DU", "GC16 area"};
   const int64_t endUs = esp_timer_get_time();
   const char* waveName = how == Draw::Du ? "short" : how == Draw::Gc16Reinforced && fast ? "trimmed" : "full";
   LOG_INF(TAG, "%s frame: %lld ms (power on %lld, waveform %lld) waveform=%s skipped=%d+%d result=0x%x",
@@ -538,6 +586,27 @@ bool queuePass(Draw how, bool grayApprox) {
 }
 
 }  // namespace
+
+void epdiyGc16AreaNextFrame(int x, int y, int width, int height) {
+  waitPass();
+  g_area.x = x;
+  g_area.y = y;
+  g_area.width = width;
+  g_area.height = height;
+  g_gc16AreaOnce = true;
+}
+
+// The glass shows this 16-level image (the sleep clock's wake: the panel kept it, EPDiy did not).
+void epdiyGlassGray16(const uint8_t* levels) {
+  waitPass();
+  if (!g_started || !levels) return;
+  bool approx = false;
+  mapGray16Image(levels, approx);
+  memcpy(g_hl.back_fb, epd_hl_get_framebuffer(&g_hl), static_cast<size_t>(epdiyDriver().geometry().bufferSize) * 4);
+  g_firstFrameAllPixels = false;
+  g_resyncPending = false;
+  g_glassMatchesFront = true;
+}
 
 PanelGeometry EpdiyDriver::geometry() const {
   const uint16_t w = BoardConfig::ACTIVE.displayWidth;
