@@ -66,6 +66,7 @@ class EpdiyDriver : public PanelDriver {
   bool supportsGray16Image() const override { return true; }
   bool displayGray16Image(EpdBus& bus, const uint8_t* levels, bool turnOff, bool fast = false, bool inverted = false) override;
   bool displayGray16ImageStart(EpdBus& bus, const uint8_t* levels, bool turnOff, bool fast, bool* consumed) override;
+  void redrawInkNextFrame() override;
   // Calibration. paths[l] = {frames toward black from white, frames back
   // toward white after them, frames toward white that clear the level};
   // paths[0] (white) holds the top-up for unchanged pixels instead: its first

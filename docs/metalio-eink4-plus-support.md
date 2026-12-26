@@ -188,7 +188,9 @@ Metalio E-Ink4-Plus, black reached this way from either edge level measured with
 a point of black drawn from white. A clean image starts with a black/white clear cycle. After built-in ink,
 both fast and clean gray requests use that cycle. When the previous levels
 are known, newly inked pixels start from white and pixels turning white
-receive the clearing frames for their recorded level. A clean request after
+receive the clearing frames for their recorded level. `redrawInkNextFrame()` makes the next
+fast gray image also clear and redraw the ink that stays the same, for a page
+that was partly covered (not for an inverted image). A clean request after
 a DU approximation also uses those recorded clearing frames. Measured on the
 Metalio E-Ink4-Plus against a ghost-free photo of the same screen, a redraw from white
 after the clear cycle left a splash's large black areas about 2.5% lighter than its white

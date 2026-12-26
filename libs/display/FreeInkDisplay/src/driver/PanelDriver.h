@@ -177,6 +177,11 @@ class PanelDriver {
     return false;  // completed inline, not deferred
   }
 
+  // The next fast 16-level image also clears and redraws the ink that stays
+  // the same, so all ink on the glass has the same weight. For a page that was
+  // partly covered or dimmed. Nothing to do where the driver has no such pass.
+  FREEINK_PLUS_VIRTUAL void redrawInkNextFrame() {}
+
   // Calibration: choose how each level of a 16-level image is driven.
   // paths[l] holds three numbers for level l (0 = white .. 15 = darkest);
   // what they mean is the driver's (see each driver). nullptr goes back to the

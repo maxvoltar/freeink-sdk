@@ -219,6 +219,74 @@ void pullBlackToGray(const my_tuned_level_t (&levels)[16]) {
     }
   }
 }
+
+// Pixels that keep their ink are not cleared by the calibration table: black
+// gets a top-up and a gray nothing, so ink that stayed under a menu's dimming
+// looks heavier than ink that was cleared for the menu and drawn again. This
+// makes the next draw clear and redraw all ink, as a page turn does.
+//
+// Every pixel going from ink to ink is given the same start, level 1 (2 for a
+// pixel that is to show level 1). The table clears a gray from there before
+// drawing it. Black it would drive on top of the old ink, so level 1 to black
+// gets the clearing and drawing steps written in here; the returned steps go
+// back into the table after the draw.
+constexpr int kInkStartLevel = 1;
+constexpr int kInkStartShift = 6 - 2 * kInkStartLevel;
+constexpr int kMaxTunedPhases = 64;  // MY_TUNED_MAX_PHASES
+
+struct InkRedraw {
+  bool active = false;
+  uint8_t steps[kMaxTunedPhases];
+};
+
+// The table's [phase][to black][from 0..3] byte.
+uint8_t* startToBlackSteps() {
+  // Built in PSRAM by my_waveform_tuned_set(); epdiy only hands it out const.
+  return const_cast<uint8_t*>(my_waveform_tuned()->mode_data[0]->range_data[0]->luts);
+}
+
+void beginInkRedraw(InkRedraw& redraw) {
+  const int phases = my_waveform_tuned()->mode_data[0]->range_data[0]->phases;
+  const uint8_t* black = g_tunedPaths[15];
+  const int clear = g_tunedPaths[15 - kInkStartLevel][2];
+  // The table ends with its hold phases, which stay empty.
+  constexpr int kHoldPhases = 2;
+  if (phases > kMaxTunedPhases || clear + black[0] + black[1] + kHoldPhases > phases) return;
+  uint8_t* luts = startToBlackSteps();
+  // Grays that were not white are drawn right after the clearing stage, which
+  // ends with the last white push of level 1 to white.
+  int clearEnd = phases;
+  while (clearEnd > 0 && ((luts[(clearEnd - 1) * 64 + 15 * 4] >> kInkStartShift) & 3) != 2) --clearEnd;
+  if (clearEnd < clear || clearEnd + black[0] + black[1] + kHoldPhases > phases) return;
+  for (int f = 0; f < phases; ++f) {
+    redraw.steps[f] = luts[f * 64];
+    uint8_t step = 0;
+    if (f >= clearEnd - clear && f < clearEnd) step = 2;
+    if (f >= clearEnd && f < clearEnd + black[0]) step = 1;
+    if (f >= clearEnd + black[0] && f < clearEnd + black[0] + black[1]) step = 2;
+    luts[f * 64] = static_cast<uint8_t>((luts[f * 64] & ~(3 << kInkStartShift)) | (step << kInkStartShift));
+  }
+  redraw.active = true;
+
+  const uint32_t n = epdiyDriver().geometry().bufferSize * 4;
+  const uint8_t* front = g_hl.front_fb;
+  uint8_t* back = g_hl.back_fb;
+  const auto start = [](const uint8_t to, const uint8_t from) -> uint8_t {
+    if (to == 15 || from == 15) return from;
+    return to == kInkStartLevel ? kInkStartLevel + 1 : kInkStartLevel;
+  };
+  for (uint32_t i = 0; i < n; ++i) {
+    if (front[i] == 0xFF || back[i] == 0xFF) continue;
+    back[i] = static_cast<uint8_t>(start(front[i] & 0x0F, back[i] & 0x0F) | (start(front[i] >> 4, back[i] >> 4) << 4));
+  }
+}
+
+void endInkRedraw(const InkRedraw& redraw) {
+  if (!redraw.active) return;
+  const int phases = my_waveform_tuned()->mode_data[0]->range_data[0]->phases;
+  uint8_t* luts = startToBlackSteps();
+  for (int f = 0; f < phases; ++f) luts[f * 64] = redraw.steps[f];
+}
 #endif
 
 // Map a 16-level image into EPDiy's front buffer (see displayGray16Image),
@@ -270,6 +338,7 @@ enum class Draw : uint8_t {
   Gc16All,      // every pixel, unchanged ones included: each is driven through black and back
   Gc16Clean,    // every pixel to white with the full table, then every pixel from white
   Tuned,        // calibration table: changed pixels cleared to white, then driven to their level
+  TunedInk,     // the same, with the ink that stays cleared and driven again too
   TunedClean,   // one black/white clear cycle, then every pixel from white with the calibration table
   TunedCleanFromFront,  // one black/white clear cycle, then every pixel from white, except that a pixel
                         // turning white is cleared from its recorded level
@@ -290,6 +359,9 @@ bool planArea(Draw& how) {
   how = Draw::Gc16Area;
   return true;
 }
+
+// Set by redrawInkNextFrame(), for the next 16-level image only.
+bool g_redrawInkOnce = false;
 
 // Every pixel of g_area from what the glass shows, as epd_hl_update_screen_full() does for the
 // whole panel: a pixel that stays the same still gets the table's clearing pulses.
@@ -339,7 +411,9 @@ bool planDraw(const RefreshMode mode, const uint32_t changed, const uint32_t tot
 // Small changes take no DU here: DU snaps grey to black or white until a later
 // whole-panel pass, so light greys go missing in the meantime, and its black is
 // deeper than the table's, which leaves visible patches.
-bool planGray16(const bool fast, const uint32_t changed, Draw& how) {
+bool planGray16(const bool fast, const uint32_t changed, const bool inverted, Draw& how) {
+  const bool redrawInk = g_redrawInkOnce;
+  g_redrawInkOnce = false;
   if (planArea(how)) return true;
   // With the calibration table a clean (not fast) image is drawn from a
   // cleared screen, so its levels are the table's own.
@@ -363,6 +437,8 @@ bool planGray16(const bool fast, const uint32_t changed, Draw& how) {
   } else if (fast && changed == 0 && g_glassMatchesFront && !g_grayApprox) {
     return false;  // already on the glass
   }
+  // Inverted, the ink is the whole background: clearing it would flash.
+  if (how == Draw::Tuned && redrawInk && !inverted) how = Draw::TunedInk;
   return true;
 }
 
@@ -399,8 +475,11 @@ bool drawFront(Draw how, const bool grayApprox = false) {
                                      ? shortDu
                                      : how == Draw::Gc16Reinforced && fast ? fast : &MY_WAVEFORM;
 #ifdef MY_WAVEFORM_HAS_TUNED
-  if ((how == Draw::Tuned || how == Draw::TunedClean || how == Draw::TunedCleanFromFront) && my_waveform_tuned())
+  if ((how == Draw::Tuned || how == Draw::TunedInk || how == Draw::TunedClean || how == Draw::TunedCleanFromFront) &&
+      my_waveform_tuned())
     waveform = my_waveform_tuned();
+  InkRedraw inkRedraw;
+  if (how == Draw::TunedInk && my_waveform_tuned()) beginInkRedraw(inkRedraw);
 #endif
   epd_hl_waveform(&g_hl, waveform);
   // Drive every pixel to white with the full GC16 table, keeping the frame.
@@ -420,6 +499,7 @@ bool drawFront(Draw how, const bool grayApprox = false) {
   const auto run = [&]() -> enum EpdDrawError {
     switch (how) {
       case Draw::Tuned:
+      case Draw::TunedInk:
         return epd_hl_update_screen_full(&g_hl, MODE_GC16, temperature);
       case Draw::TunedClean: {
         // The frame from before the boot (the sleep cover) showed through a
@@ -496,13 +576,18 @@ bool drawFront(Draw how, const bool grayApprox = false) {
       if (clean) g_firstFrameAllPixels = true;
     }
   }
+#ifdef MY_WAVEFORM_HAS_TUNED
+  endInkRedraw(inkRedraw);
+  // The start levels no longer say what the glass shows: drive every pixel next time.
+  if (how == Draw::TunedInk && err != EPD_DRAW_SUCCESS) g_resyncPending = true;
+#endif
   // No memory for the white pass: nothing was drawn, so the next frame still
   // owes the clean pass.
   if (err == EPD_DRAW_FAILED_ALLOC && clean) g_firstFrameAllPixels = true;
   // The rails drop kPowerHoldUs after the last frame (see kPowerHoldUs).
   if (!g_powerOffTimer || esp_timer_start_once(g_powerOffTimer, kPowerHoldUs) != ESP_OK) powerOffLocked();
-  static const char* const kDrawNames[] = {"GC16 reinforced", "GC16 all", "GC16 clean", "tuned", "tuned clean",
-                                           "tuned clean from front", "DU", "GC16 area"};
+  static const char* const kDrawNames[] = {"GC16 reinforced", "GC16 all", "GC16 clean", "tuned", "tuned ink",
+                                           "tuned clean", "tuned clean from front", "DU", "GC16 area"};
   const int64_t endUs = esp_timer_get_time();
   const char* waveName = how == Draw::Du ? "short" : how == Draw::Gc16Reinforced && fast ? "trimmed" : "full";
   LOG_INF(TAG, "%s frame: %lld ms (power on %lld, waveform %lld) waveform=%s skipped=%d+%d result=0x%x",
@@ -851,6 +936,11 @@ bool EpdiyDriver::getGray16Levels(uint8_t (*paths)[3]) const {
 #endif
 }
 
+void EpdiyDriver::redrawInkNextFrame() {
+  waitPass();
+  g_redrawInkOnce = true;
+}
+
 bool EpdiyDriver::displayGray16Image(EpdBus& bus, const uint8_t* levels, bool turnOff, bool fast, bool inverted) {
   (void)bus;
   (void)turnOff;  // the rails are always dropped after a frame
@@ -860,7 +950,7 @@ bool EpdiyDriver::displayGray16Image(EpdBus& bus, const uint8_t* levels, bool tu
   const uint32_t changed = mapGray16Image(levels, approx, inverted);
   g_basePending = false;  // the image replaces any staged grayscale base
   Draw how;
-  if (!planGray16(fast, changed, how)) return true;
+  if (!planGray16(fast, changed, inverted, how)) return true;
   const bool duApprox = how == Draw::Du && approx;
   // The renderer falls back to its B/W frame on false, which would draw over a
   // gray image the glass already shows exactly or as an accepted approximation.
@@ -883,7 +973,7 @@ bool EpdiyDriver::displayGray16ImageStart(EpdBus& bus, const uint8_t* levels, bo
   const uint32_t changed = mapGray16Image(levels, approx);
   g_basePending = false;  // the image replaces any staged grayscale base
   Draw how;
-  if (!planGray16(fast, changed, how)) {
+  if (!planGray16(fast, changed, /*inverted=*/false, how)) {
     if (consumed) *consumed = true;  // the glass already shows it
     return false;
   }

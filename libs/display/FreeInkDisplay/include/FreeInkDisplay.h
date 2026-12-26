@@ -118,6 +118,9 @@ class FreeInkDisplay {
   // consume the image before returning need no framebuffer-intact window, so
   // the caller may rebuild the image buffer immediately.
   bool displayGray16ImageAsync(const uint8_t* levels, bool turnOffScreen = true, bool fast = false);
+  // The next fast 16-level image redraws all its ink, unchanged ink included
+  // (see PanelDriver::redrawInkNextFrame). No refresh of its own.
+  void redrawInkNextFrame();
   // Calibration hooks: three numbers per level (0 = white .. 15 = darkest),
   // 16 rows, whose meaning is the panel driver's. setGray16Levels(nullptr)
   // returns to the built-in levels; getGray16Levels() reads the ones in use,

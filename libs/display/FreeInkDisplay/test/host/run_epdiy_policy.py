@@ -10,7 +10,7 @@ source=(root/'src/driver/EpdiyDriver.cpp').read_text()
 ns=source[source.index('constexpr uint8_t kInkLevel'):source.index('}  // namespace')]
 a=source.index('void EpdiyDriver::display(')
 b=source.index('void EpdiyDriver::copyGrayscaleLsb(',a)
-g=source.index('bool EpdiyDriver::displayGray16Image(')
+g=source.index('void EpdiyDriver::redrawInkNextFrame(')
 gray=source[g:source.index('PanelDriver& epdiyDriver()',g)]
 code=r'''
 #include <cassert>
@@ -19,15 +19,26 @@ code=r'''
 #include <cstring>
 #include <string>
 #include <cstdlib>
+#include <algorithm>
 #define MALLOC_CAP_SPIRAM 0
+#define MALLOC_CAP_8BIT 0
 static bool failAlloc;
 static void* heap_caps_malloc(size_t n,int){return failAlloc?nullptr:malloc(n);}
 static void heap_caps_free(void* p){free(p);}
 struct EpdBus {};
 struct PanelGeometry { uint16_t width; uint16_t height; uint16_t widthBytes; uint32_t bufferSize; };
 enum class RefreshMode {Full,Half,Fast};
-using EpdWaveform=int;
-static int MY_WAVEFORM,fastWave,shortDWave,tunedWave;
+// Waveform tables: only the calibration table's steps are read or rewritten here.
+struct EpdWaveformPhases {int phases; const uint8_t* luts;};
+struct EpdWaveformMode {const EpdWaveformPhases* const* range_data;};
+struct EpdWaveform {const EpdWaveformMode* const* mode_data;};
+struct my_tuned_level_t {uint8_t black,pull,clear;};
+static uint8_t tunedSteps[32*64];
+static const EpdWaveformPhases tunedPhases{32,tunedSteps};
+static const EpdWaveformPhases* tunedRanges[]={&tunedPhases};
+static const EpdWaveformMode tunedMode{tunedRanges};
+static const EpdWaveformMode* tunedModes[]={&tunedMode};
+static EpdWaveform MY_WAVEFORM,fastWave,shortDWave,tunedWave{tunedModes};
 static std::string calls;
 static const EpdWaveform* selected;
 static int lastMode;  // MODE_GC16 / MODE_DU of the last panel call
@@ -61,10 +72,19 @@ static const EpdWaveform* my_waveform_short_du(){return &shortDWave;}
 static const EpdWaveform* my_waveform_tuned(){return &tunedWave;}
 #define MY_WAVEFORM_HAS_TUNED 1
 static void epd_hl_waveform(void*,const EpdWaveform* wave){selected=wave;}
-static constexpr int MODE_GC16=0,MODE_DU=1;
+static constexpr int MODE_GC16=0,MODE_DU=1,MODE_PACKING_1PPB_DIFFERENCE=0;
+using EpdDrawMode=int;
+struct EpdRect {int x,y,width,height;};
+static EpdRect epd_full_screen(){return {0,0,16,8};}
+static void epd_difference_image_cropped(...){}
+static EpdDrawError epd_draw_base(...){calls+='A';return drawError;}
+struct Display {int bus_speed;};
+static Display* epd_get_display(){static Display d{40};return &d;}
+static void epd_set_lcd_pixel_clock_MHz(int){}
 static EpdDrawError epd_hl_update_screen(void*,int mode,int){calls+='D';lastMode=mode;return drawError;}
 // DU runs through the every-pixel update too; 'D' marks it by its mode.
-static EpdDrawError epd_hl_update_screen_full(void*,int mode,int){calls+=mode==MODE_DU?'D':'F';lastMode=mode;return drawError;}
+static uint8_t drawnFrom[64],drawnSteps[32*64];
+static EpdDrawError epd_hl_update_screen_full(void*,int mode,int);
 static EpdDrawError epd_hl_update_screen_from_white(void*,int mode,int){assert(selected);calls+='R';lastMode=mode;return drawError;}
 static EpdDrawError epd_clear_once_checked(){calls+='C';return EPD_DRAW_SUCCESS;}
 static int epd_last_leading_skip(){return 0;}
@@ -74,8 +94,11 @@ static int epd_height(){return 8;}
 static uint8_t frontFb[64];
 static uint8_t backFb[64];  // EPDiy's second plane: the clean-from-front rewrite targets it
 static uint8_t* epd_hl_get_framebuffer(void*) {return frontFb;}
-struct Hl {uint8_t* front_fb; uint8_t* back_fb;};
-static Hl g_hl{frontFb,backFb};
+struct Hl {uint8_t* front_fb; uint8_t* back_fb; uint8_t* difference_fb; bool* dirty_lines; uint8_t* dirty_columns; const EpdWaveform* waveform;};
+static uint8_t dirtyColumns[8];static bool dirtyLines[8];
+static Hl g_hl{frontFb,backFb,nullptr,dirtyLines,dirtyColumns,nullptr};
+static EpdDrawError epd_hl_update_screen_full(void*,int mode,int){
+ calls+=mode==MODE_DU?'D':'F';lastMode=mode;memcpy(drawnFrom,backFb,sizeof(drawnFrom));memcpy(drawnSteps,tunedSteps,sizeof(drawnSteps));return drawError;}
 // FreeRTOS stubs: the pass task never runs on the host, so the tests drive
 // the worker's half of the protocol by hand through completeQueuedPass(),
 // which gives one completion token per queued draw.
@@ -97,6 +120,7 @@ static void xSemaphoreGive(SemaphoreHandle_t h){if(h==(void*)1)return;if(semToke
 static void completeQueuedPass(){xSemaphoreGive((void*)2);}
 static void xTaskNotifyGive(TaskHandle_t){}
 static int ulTaskNotifyTake(int,int){return 0;}
+static BaseType_t xTaskCreatePinnedToCoreWithCaps(void(*)(void*),const char*,int,void*,UBaseType_t,TaskHandle_t* out,UBaseType_t,int){if(taskCreateOk)*out=(void*)1;return taskCreateOk;}
 static BaseType_t xTaskCreatePinnedToCore(void(*)(void*),const char*,int,void*,UBaseType_t,TaskHandle_t* out,UBaseType_t){if(taskCreateOk)*out=(void*)1;return taskCreateOk;}
 static SemaphoreHandle_t g_powerLock=(void*)1;  // mutex: take always succeeds on the host
 struct Geometry {uint32_t bufferSize;};
@@ -107,6 +131,7 @@ struct EpdiyDriver {
  bool displayStart(EpdBus&,const uint8_t*,const uint8_t*,RefreshMode,bool);
  void displayFinish(EpdBus&,const uint8_t*);
  bool displayGray16Image(EpdBus&,const uint8_t*,bool,bool,bool=false);
+ void redrawInkNextFrame();
  bool displayGray16ImageStart(EpdBus&,const uint8_t*,bool,bool,bool*);
 };
 static EpdiyDriver& epdiyDriver(){static EpdiyDriver d;return d;}
@@ -237,6 +262,24 @@ int main() {
  completeQueuedPass();
  const uint8_t readOnly[64]={0x21};
  assert(driver.displayGray16Image(bus,readOnly,true,false,true) && frontFb[0]==0x12);
+ // Redraw ink: ink that stays starts from level 1 (2 for level 1 itself), white
+ // and pixels turning white keep their start, and black from level 1 is
+ // cleared, then drawn. The table is put back after the draw.
+ taskCreateOk=0;g_passTask=0;g_passInFlight=false;waitPass();
+ for(int l=0;l<16;++l){g_tunedPaths[l][0]=l==15?10:3;g_tunedPaths[l][1]=0;g_tunedPaths[l][2]=l==14?11:8;}
+ memset(tunedSteps,0,sizeof(tunedSteps));for(int f=0;f<11;++f)tunedSteps[f*64+15*4]=0x20;  // level 1 to white
+ uint8_t before[sizeof(tunedSteps)];memcpy(before,tunedSteps,sizeof(before));
+ uint8_t ink[64]={0xFF,0xE5,0x00,0xF0};  // black x2, inks 14 and 5, white x2, black and white
+ assert(driver.displayGray16Image(bus,ink,true,true));
+ memcpy(backFb,frontFb,sizeof(backFb));backFb[2]=0xF0;  // one white pixel was black
+ ink[40]=0x10;driver.redrawInkNextFrame();calls.clear();
+ assert(driver.displayGray16Image(bus,ink,true,true) && calls=="F" && selected==&tunedWave);
+ assert(drawnFrom[0]==0x11 && drawnFrom[1]==0x12 && drawnFrom[2]==0xF0 && drawnFrom[3]==0xF1);
+ for(int f=0;f<32;++f) assert(((drawnSteps[f*64]>>4)&3)==(f<11?2:f<21?1:0));
+ assert(!memcmp(tunedSteps,before,sizeof(before)));
+ // Once only, and not for an inverted image.
+ memcpy(backFb,frontFb,sizeof(backFb));ink[41]=0x10;assert(driver.displayGray16Image(bus,ink,true,true) && drawnFrom[0]==0x00);
+ driver.redrawInkNextFrame();assert(driver.displayGray16Image(bus,ink,true,true,true) && !memcmp(drawnFrom,backFb,sizeof(backFb)));
  g_tuned=false;
  assert(driver.displayGray16Image(bus,readOnly,true,false,true) && frontFb[0]==(kInkLevel[13] | (kInkLevel[14]<<4)));
  puts("EPDiy refresh policy: DU small changes, deferred start/finish, gray16 snap convergence, thresholds and cleanup passed");
