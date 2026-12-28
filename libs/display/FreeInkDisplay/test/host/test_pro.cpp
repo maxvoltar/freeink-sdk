@@ -466,6 +466,61 @@ static void testUltraChipAbsolute(bool reverse, unsigned gateOffset, bool invert
     }
 }
 
+// A frame the host complemented itself, shown with the inversion held, sends the panel exactly what
+// the same frame sends in normal polarity, and leaves the same baseline for the next inverted page.
+template <class Driver>
+static void testHeldInversion() {
+  const auto page = frame(91), lsb = frame(13), msb = frame(29), next = frame(47);
+  const auto show = [](FreeInkDisplay& display, const std::vector<uint8_t>& image, bool complement) {
+    for (size_t i = 0; i < image.size(); ++i) display.getFrameBuffer()[i] = complement ? uint8_t(~image[i]) : image[i];
+  };
+  // pending: the polarity has just changed and no frame was shown in it yet.
+  for (const bool pending : {false, true})
+    for (auto mode : {GrayscaleMode::Overlay, GrayscaleMode::Direct}) {
+      Driver drivers[2];
+      std::vector<std::pair<uint8_t, std::vector<uint8_t>>> sent[2];
+      for (const bool inverted : {false, true}) {
+        FreeInkDisplay display(1, 2, 3, 4, 5, 6);
+        display._driver = &drivers[inverted];
+        display.begin();
+        if (pending) {
+          show(display, next, false);
+          display.displayBuffer(FreeInkDisplay::HALF_REFRESH);
+        }
+        display.setInverted(inverted);
+        if (!pending) {
+          show(display, page, !inverted);
+          display.displayBuffer(FreeInkDisplay::HALF_REFRESH);
+        }
+        display._bus.clear();
+        if (inverted) {
+          assert(!display.grayscaleCapabilities(mode).supported());
+          display.holdInversion(true);
+          assert(!display.isInverted() && display._inversionDirty == pending);
+        }
+        assert(display.grayscaleCapabilities(mode).supported());
+        show(display, page, true);
+        const std::vector<uint8_t> base(display.getFrameBuffer(), display.getFrameBuffer() + page.size());
+        // A pending change makes the base a half refresh, as the reference asks for itself.
+        assert(display.displayGrayscaleBase(
+            mode, pending && !inverted ? FreeInkDisplay::HALF_REFRESH : FreeInkDisplay::FAST_REFRESH));
+        display.copyGrayscaleBuffers(lsb.data(), msb.data());
+        display.displayGrayBuffer();
+        display.cleanupGrayscaleBuffers(base.data());
+        if (inverted) display.holdInversion(false);
+        assert(!display._inversionDirty);
+        assert(display.isInverted() == inverted);
+        show(display, next, !inverted);
+        display.displayBuffer(FreeInkDisplay::FAST_REFRESH);
+        for (const auto& w : display._bus.writes) sent[inverted].push_back({w.command, w.bytes});
+        display.releaseBuffers();
+        free(drivers[inverted]._grayBase);
+        drivers[inverted]._grayBase = nullptr;
+      }
+      assert(!sent[0].empty() && sent[0] == sent[1]);
+    }
+}
+
 static void testUc8179GrayShadeSplit() {
   Uc8179Driver driver;
   freeink::EpdBus bus;
@@ -2132,6 +2187,8 @@ int main(int argc, char** argv) {
   testDeferredGrayBase();
   testDeferredGrayFacadeUsesCurrentDrawFrame();
   testGrayscaleWindowBounds();
+  testHeldInversion<Uc8179Driver>();
+  testHeldInversion<Uc8279X4Driver>();
   testUc8179GrayShadeSplit();
   testUc8279X4WaveformSelection();
   testDirectSleep<Uc8179Driver>();

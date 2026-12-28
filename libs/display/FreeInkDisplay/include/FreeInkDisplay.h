@@ -142,6 +142,12 @@ class FreeInkDisplay {
   void setInverted(bool inverted);
   bool toggleInverted();
   bool isInverted() const { return _inverted; }
+  // While held, frames and gray planes count as already drawn in the panel's
+  // own polarity: nothing is complemented, and every grayscale mode works as in
+  // normal polarity. For hosts that complement a gray image themselves. A
+  // pending polarity change still promotes the next base refresh. Hold it only
+  // around the display calls of one frame, from the task that shows it.
+  void holdInversion(bool hold);
 #ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
   void swapBuffers();
 #endif
@@ -552,6 +558,8 @@ class FreeInkDisplay {
   bool _singleBufferFastDiff = false;
   bool _fastGrayscaleLut = false;
   bool _inverted = false;
+  bool _heldInversion = false;  // _inverted to restore after holdInversion()
+  bool _inversionHeld = false;
   // Overlay grayscale passes are allowed in the current polarity.
   bool grayAllowed() const;
   bool _inversionDirty = false;

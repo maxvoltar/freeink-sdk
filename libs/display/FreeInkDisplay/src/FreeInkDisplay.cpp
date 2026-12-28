@@ -419,6 +419,18 @@ void FreeInkDisplay::setInverted(const bool inverted) {
   if (_driver) _driver->setBackgroundHint(inverted);
 }
 
+void FreeInkDisplay::holdInversion(const bool hold) {
+  if (_inversionHeld == hold) return;
+  syncPendingAsync();
+  _inversionHeld = hold;
+  if (hold) {
+    _heldInversion = _inverted;
+    _inverted = false;
+  } else {
+    _inverted = _heldInversion;
+  }
+}
+
 bool FreeInkDisplay::toggleInverted() {
   setInverted(!_inverted);
   return _inverted;
