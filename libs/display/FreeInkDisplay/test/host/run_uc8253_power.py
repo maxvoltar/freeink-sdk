@@ -66,6 +66,7 @@ public:
   }
   void reset(int) {}
   void waitBusy(const char* tag) { if (!std::strcmp(tag, " X3_DRF")) ++pollingRefreshWaits; }
+  bool isBusy() const { return false; }
   void waitRefreshComplete(const char*) { ++interruptWaits; }
   struct Pins { int8_t busy=0; };
   Pins pins() const { return {}; }

@@ -32,16 +32,16 @@ struct EpdBus {};
 struct PanelGeometry { uint16_t width; uint16_t height; uint16_t widthBytes; uint32_t bufferSize; };
 enum class RefreshMode {Full,Half,Fast};
 // Waveform tables: only the calibration table's steps are read or rewritten here.
-struct EpdWaveformPhases {int phases; const uint8_t* luts;};
-struct EpdWaveformMode {const EpdWaveformPhases* const* range_data;};
-struct EpdWaveform {const EpdWaveformMode* const* mode_data;};
+struct EpdWaveformPhases {int phases; const uint8_t* luts; const int* phase_times;};
+struct EpdWaveformMode {uint8_t type,temp_ranges; const EpdWaveformPhases* const* range_data;};
+struct EpdWaveform {uint8_t num_modes,num_temp_ranges; const EpdWaveformMode* const* mode_data;};
 struct my_tuned_level_t {uint8_t black,pull,clear;};
 static uint8_t tunedSteps[32*64];
-static const EpdWaveformPhases tunedPhases{32,tunedSteps};
+static const EpdWaveformPhases tunedPhases{32,tunedSteps,nullptr};
 static const EpdWaveformPhases* tunedRanges[]={&tunedPhases};
-static const EpdWaveformMode tunedMode{tunedRanges};
+static const EpdWaveformMode tunedMode{0,1,tunedRanges};
 static const EpdWaveformMode* tunedModes[]={&tunedMode};
-static EpdWaveform MY_WAVEFORM,fastWave,shortDWave,tunedWave{tunedModes};
+static EpdWaveform MY_WAVEFORM,fastWave,shortDWave,tunedWave{1,1,tunedModes};
 static std::string calls;
 static const EpdWaveform* selected;
 static int lastMode;  // MODE_GC16 / MODE_DU of the last panel call
@@ -99,7 +99,8 @@ static uint8_t backFb[64];  // EPDiy's second plane: the clean-from-front rewrit
 static uint8_t* epd_hl_get_framebuffer(void*) {return frontFb;}
 struct Hl {uint8_t* front_fb; uint8_t* back_fb; uint8_t* difference_fb; bool* dirty_lines; uint8_t* dirty_columns; const EpdWaveform* waveform;};
 static uint8_t dirtyColumns[8];static bool dirtyLines[8];
-static Hl g_hl{frontFb,backFb,nullptr,dirtyLines,dirtyColumns,nullptr};
+static uint8_t diffFb[128];  // one code per pixel, even pixel first
+static Hl g_hl{frontFb,backFb,diffFb,dirtyLines,dirtyColumns,nullptr};
 static EpdDrawError epd_hl_update_screen_full(void*,int mode,int){
  calls+=mode==MODE_DU?'D':'F';lastMode=mode;memcpy(drawnFrom,backFb,sizeof(drawnFrom));memcpy(drawnSteps,tunedSteps,sizeof(drawnSteps));return drawError;}
 // FreeRTOS stubs: the pass task never runs on the host, so the tests drive
@@ -125,6 +126,28 @@ static void xTaskNotifyGive(TaskHandle_t){}
 static int ulTaskNotifyTake(int,int){return 0;}
 static BaseType_t xTaskCreatePinnedToCoreWithCaps(void(*)(void*),const char*,int,void*,UBaseType_t,TaskHandle_t* out,UBaseType_t,int){if(taskCreateOk)*out=(void*)1;return taskCreateOk;}
 static BaseType_t xTaskCreatePinnedToCore(void(*)(void*),const char*,int,void*,UBaseType_t,TaskHandle_t* out,UBaseType_t){if(taskCreateOk)*out=(void*)1;return taskCreateOk;}
+// The pass's side of a join has its own test (run_epdiy_join.py).
+struct EpdiyJoin {
+ bool isOpen=false,joining=false,fits=true,topUp=false,hasJoined=false;int wants=0,announced=0,opened=0;
+ static EpdiyJoin* create(){return nullptr;}
+ void expect(){++announced;isOpen=true;}
+ void close(){isOpen=hasJoined=false;}
+ bool expected() const {return isOpen;}
+ bool joined() const {return hasJoined;}
+ void open(const EpdWaveformPhases*,const bool* present){++opened;assert(present[0xFF]);}
+ const uint8_t* nextPhase(int k){return k<5?tunedSteps+k*64:nullptr;}
+ void scanDone(){isOpen=false;}
+ bool begin(){assert(!joining);joining=isOpen;wants=0;return isOpen;}
+ void want(uint8_t code,uint8_t to){assert(joining && code>>4!=to);++wants;}
+ bool assign(){assert(wants);return fits;}
+ uint8_t code(uint8_t code,uint8_t to) const {return static_cast<uint8_t>(to<<4|code>>4);}
+ void commit(bool top){assert(joining);joining=false;topUp=top;}
+ void cancel(){assert(joining);joining=false;}
+};
+using esp_log_level_t=int;
+constexpr int ESP_LOG_WARN=2;
+static esp_log_level_t esp_log_level_get(const char*){return 3;}
+static void esp_log_level_set(const char*,int){}
 static SemaphoreHandle_t g_powerLock=(void*)1;  // mutex: take always succeeds on the host
 struct Geometry {uint32_t bufferSize;};
 struct EpdiyDriver {
@@ -135,8 +158,9 @@ struct EpdiyDriver {
  void displayFinish(EpdBus&,const uint8_t*);
  bool displayGray16Image(EpdBus&,const uint8_t*,bool,bool,bool=false);
  void holdInkNextFrame();
- bool quickNextFrame();bool slowPixelsLeft() const;
+ bool quickNextFrame();bool slowPixelsLeft() const;bool refreshBusy(EpdBus&) const;
  bool displayGray16ImageStart(EpdBus&,const uint8_t*,bool,bool,bool*);
+ bool joinGray16Image(const uint8_t*,bool);
 };
 static EpdiyDriver& epdiyDriver(){static EpdiyDriver d;return d;}
 '''+ns+source[a:b]+gray+r'''
@@ -331,6 +355,54 @@ int main() {
  assert(driver.quickNextFrame() && driver.displayGray16ImageStart(bus,pressed,true,true,&consumed));
  assert(g_queuedDraw==Draw::Tuned && frontFb[20]==0xAA);
  completeQueuedPass();waitPass();
+ // Joining: a quick image goes into the quick pass in flight, without waiting.
+ memcpy(backFb,frontFb,sizeof(backFb));g_glassMatchesFront=true;
+ EpdiyJoin pass;g_join=&pass;
+ const auto recode=[&](){for(int i=0;i<128;++i){const auto tone=[&](const uint8_t* fb){return (fb[i/2]>>(i&1?4:0))&15;};
+  diffFb[i]=static_cast<uint8_t>(tone(frontFb)<<4|tone(backFb));}};
+ uint8_t first[64];memcpy(first,pressed,sizeof(first));first[40]=0xF0;  // 0>15 on pixel 80
+ assert(driver.quickNextFrame() && driver.displayGray16ImageStart(bus,first,true,true,&consumed));
+ assert(g_queuedDraw==Draw::TunedQuick && pass.announced==1);recode();
+ uint8_t second[64];memcpy(second,first,sizeof(second));
+ second[40]=0x00;second[41]=0x0F;  // the pixel in flight back to white, and a new one
+ assert(!driver.joinGray16Image(second,true));  // not asked to be quick
+ assert(driver.quickNextFrame() && !driver.joinGray16Image(second,false));
+ pass.fits=false;const uint8_t inFlight=frontFb[40];
+ assert(!driver.joinGray16Image(second,true) && frontFb[40]==inFlight && !pass.joining);
+ pass.fits=true;driver.holdInkNextFrame();
+ assert(driver.joinGray16Image(second,true) && pass.wants==2 && !pass.topUp && !pass.joining);
+ assert(frontFb[40]==0xFF && diffFb[80]==0xF0 && frontFb[41]==0x0F && diffFb[83]==0x0F);
+ assert(!g_quickOnce && !g_holdInkOnce && g_passInFlight && !driver.slowPixelsLeft());
+ // A gray to another gray waits, as in a quick frame of its own.
+ second[20]=0x35;second[42]=0xF0;
+ assert(driver.quickNextFrame() && driver.joinGray16Image(second,true) && pass.wants==1 && pass.topUp);
+ assert(frontFb[20]==0xAA && frontFb[42]==0xF0 && driver.slowPixelsLeft());
+ // Nothing else to change: done without a new code.
+ assert(driver.quickNextFrame() && driver.joinGray16Image(second,true) && pass.wants==0 && driver.slowPixelsLeft());
+ // The pass has ended: the frame waits for its own.
+ pass.close();assert(driver.quickNextFrame() && !driver.joinGray16Image(second,true));
+ completeQueuedPass();waitPass();memcpy(backFb,frontFb,sizeof(backFb));g_glassMatchesFront=true;
+ assert(driver.quickNextFrame() && driver.displayGray16ImageStart(bus,first,true,true,&consumed));
+ completeQueuedPass();waitPass();memcpy(backFb,frontFb,sizeof(backFb));g_glassMatchesFront=true;
+ // A queued pass goes to EPDiy one phase at a time and ends in the record of the glass.
+ const auto queue=[&](int i){first[i]=0xF0;calls.clear();
+  assert(driver.quickNextFrame() && driver.displayGray16ImageStart(bus,first,true,true,&consumed) && driver.refreshBusy(bus));};
+ const auto settle=[&](){completeQueuedPass();waitPass();memcpy(backFb,frontFb,sizeof(backFb));g_glassMatchesFront=true;
+  g_builtinInk=g_resyncPending=false;drawError=EPD_DRAW_SUCCESS;};
+ queue(43);assert(drawFront(g_queuedDraw));
+ assert(calls=="AAAAA" && pass.opened==1 && !memcmp(backFb,frontFb,sizeof(backFb)));settle();
+ // A line fault: the redraw is an ordinary quick frame, but once a change has
+ // joined, only a cleared screen is a sure start.
+ queue(44);drawError=EPD_DRAW_EMPTY_LINE_QUEUE;assert(!drawFront(g_queuedDraw));
+ assert(calls=="AF" && selected==&tunedWave && g_resyncPending && memcmp(backFb,frontFb,sizeof(backFb)));settle();
+ queue(45);pass.hasJoined=true;drawError=EPD_DRAW_EMPTY_LINE_QUEUE;assert(!drawFront(g_queuedDraw));
+ assert(calls=="ACR" && selected==&tunedWave && g_resyncPending);settle();pass.close();
+ // A frame that the caller waits for has nothing to join it: the ordinary call.
+ first[46]=0xF0;calls.clear();
+ assert(driver.quickNextFrame() && driver.displayGray16Image(bus,first,true,true) && calls=="F" && pass.opened==3);
+ memcpy(backFb,frontFb,sizeof(backFb));
+ g_quickOnce=false;g_join=nullptr;
+ memcpy(pressed,first,sizeof(first));
  // One shot, and not without the calibration table.
  memcpy(backFb,frontFb,sizeof(backFb));pressed[3]=0xF0;
  assert(driver.displayGray16ImageStart(bus,pressed,true,true,&consumed) && g_queuedDraw==Draw::Tuned);
@@ -342,7 +414,7 @@ int main() {
  puts("EPDiy refresh policy: DU small changes, deferred start/finish, gray16 snap convergence, thresholds and cleanup passed");
 }
 '''
-code='#include <initializer_list>\n'+code
+code='#include <atomic>\n#include <initializer_list>\n'+code
 with tempfile.TemporaryDirectory(prefix='epdiy-policy-') as tmp:
  p=Path(tmp);(p/'test.cpp').write_text(code)
  subprocess.run(['c++','-std=c++17','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',str(p/'test.cpp'),'-o',str(p/'test')],check=True)

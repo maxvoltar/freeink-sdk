@@ -731,7 +731,7 @@ bool FreeInkDisplay::refreshBusy() {
   // false, call waitRefreshComplete() (or any blocking display op) to drain it.
   if (!_refreshPending) return false;
   DisplayPmLock pmLock;
-  return _refreshPending && _bus.isBusy();
+  return _refreshPending && _driver->refreshBusy(_bus);
 }
 
 void FreeInkDisplay::displayBuffer(RefreshMode mode, bool turnOffScreen) {
@@ -1087,6 +1087,8 @@ bool FreeInkDisplay::displayGray16ImageAsync(const uint8_t* levels, bool turnOff
   cancelGrayscalePass();
   _grayPassFailed = false;
   DisplayPmLock pmLock;
+  // A quick frame can join the one being drawn, which stays the pending refresh.
+  if (_refreshPending && !_inversionDirty && _driver->joinGray16Image(levels, fast)) return true;
   syncPendingAsync();
   // The glass no longer shows a B/W frame, so no stored baseline matches it.
   _shadowValid = false;

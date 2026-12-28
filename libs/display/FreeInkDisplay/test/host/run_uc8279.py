@@ -79,6 +79,7 @@ public:
   }
   void reset(int) {}
   void waitBusy(const char*) {}
+  bool isBusy() const { return false; }
   void waitRefreshComplete(const char*) {}
   struct Pins { int8_t busy=0; };
   Pins pins() const { return {}; }

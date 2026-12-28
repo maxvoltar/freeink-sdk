@@ -194,7 +194,11 @@ menu over a page (not for an inverted image). `quickNextFrame()` makes the next 
 gray image a quick one, for a key press or a menu: the few pixels that need the table's second
 stage keep their old tone until the next ordinary frame, which about halves the phases.
 `slowPixelsLeft()` says whether it left any. With more than 1/64 of the panel waiting the
-frame is an ordinary one. The two calls combine. A clean request after
+frame is an ordinary one. The two calls combine.
+A quick image shown with `displayGray16ImageAsync()` while an earlier quick one is still being
+drawn joins that pass instead of waiting for it (`EpdiyJoin.h`): resting pixels start at the next phase, moving ones
+finish first. It waits as before when the pass has no room left (256 codes, 96 phases), when
+more than 1/64 of the panel would wait, or when the image is inverted. A clean request after
 a DU approximation also uses those recorded clearing frames. Measured on the
 Metalio E-Ink4-Plus against a ghost-free photo of the same screen, a redraw from white
 after the clear cycle left a splash's large black areas about 2.5% lighter than its white

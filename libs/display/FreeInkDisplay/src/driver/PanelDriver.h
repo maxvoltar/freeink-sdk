@@ -183,6 +183,14 @@ class PanelDriver {
     return false;  // completed inline, not deferred
   }
 
+  // Add a quick 16-level image to a quick one still being drawn, without waiting
+  // for its end. The pass in flight then covers both. False = nothing was done.
+  FREEINK_PLUS_VIRTUAL bool joinGray16Image(const uint8_t* levels, bool fast) {
+    (void)levels;
+    (void)fast;
+    return false;
+  }
+
   // The next fast 16-level image leaves pixels that stay black undriven, where
   // the driver would otherwise reinforce them. For the frames of a menu over a
   // page, so the page's text does not get heavier under it.
@@ -195,6 +203,10 @@ class PanelDriver {
   // The last frame was a quick one that left such pixels. The same image as an
   // ordinary frame draws them.
   FREEINK_PLUS_VIRTUAL bool slowPixelsLeft() const { return false; }
+
+  // A deferred frame is still being drawn. Overridden where a task draws it and
+  // the panel has no BUSY pin.
+  FREEINK_PLUS_VIRTUAL bool refreshBusy(EpdBus& bus) const { return bus.isBusy(); }
 
   // Calibration: choose how each level of a 16-level image is driven.
   // paths[l] holds three numbers for level l (0 = white .. 15 = darkest);

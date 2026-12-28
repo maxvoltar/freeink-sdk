@@ -73,6 +73,7 @@ public:
   }
   void reset(int) { ++resets; }
   void waitBusy(const char*) {}
+  bool isBusy() const { return false; }
   void waitRefreshComplete(const char*) {}
   struct Txn { EpdBus* b; void writeBytes(const uint8_t* p, uint16_t n) { b->write(p, n); } };
   Txn beginTxn() { return {this}; }
