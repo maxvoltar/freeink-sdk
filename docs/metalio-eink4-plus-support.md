@@ -233,8 +233,13 @@ true and its pinch, rotate and two-finger swipe classifiers run on this board
 
 Periodic reads recover from missed interrupts and failed first reads.
 `touchContactPending()` also reports the initial IRQ and held contacts so idle
-loops can keep sampling promptly. The first valid sample accepts a screen
-contact, including taps reported in only one sample. The vendor firmware
+loops can keep sampling promptly. A tap needs the same contact in two samples,
+because the controller sometimes reports a contact that lasts only one. By
+default the FT6336U drops to about 25 scans a second after a while without touch,
+which can be too slow to see a quick tap twice, so InputManager keeps it at its
+full rate (register 0x86 = 0). The FT6336U datasheet gives 4.32 mA for that
+instead of 0.22 mA (not measured on this board); `prepareForDeepSleep()` lets it
+slow down again. The vendor firmware
 uses a separate touch task; synchronous consumers can still miss taps during
 long main-loop stalls, even when rendering runs on another task.
 

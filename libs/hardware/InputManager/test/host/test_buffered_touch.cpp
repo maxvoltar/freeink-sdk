@@ -34,6 +34,7 @@ int main() {
   std::fill(std::begin(gpioLevels), std::end(gpioLevels), HIGH);
   InputManager input;
   input.begin();
+  fakeNow += 300;  // the Plus's touch controller needs this long to start
   for (const uint32_t caps : {MALLOC_CAP_INTERNAL, MALLOC_CAP_SPIRAM}) {
     failAllocationCaps=caps;
     assert(!input.beginBufferedTouch() && !input.touchQueue);

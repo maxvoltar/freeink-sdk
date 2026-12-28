@@ -18,6 +18,18 @@ int main() {
   assert(input.hasTouch() && input.supportsMultiTouch());
   assert(!input.touchContactPending());
 
+  // The controller is left alone until it has started, then kept at its full
+  // scan rate. A failed write is retried without holding back touches.
+  sample(input, false);
+  assert(Wire.touchRegs[0x86] == -1);
+  fakeNow += 300;
+  Wire.failTouch = true;
+  sample(input, false);
+  assert(Wire.touchRegs[0x86] == -1);
+  Wire.failTouch = false;
+  sample(input, false);
+  assert(Wire.touchRegs[0xA4] == 0 && Wire.touchRegs[0x86] == 0);
+
   // Wake idle polling on the interrupt, before the first contact sample.
   touchIsr();
   assert(input.touchContactPending());
@@ -163,6 +175,10 @@ int main() {
   assert(!input.isPressed(previous) && !input.isPressed(next));
   sample(input, false);
   assert(input.wasHomeKeyTapped());
+
+  // Asleep but powered, the controller may scan slowly again.
+  assert(input.prepareForDeepSleep());
+  assert(Wire.touchRegs[0x86] == 1);
   std::puts("Metalio Plus IRQ recovery, idle wake, tap mapping and "
-            "single-sample taps passed");
+            "two-sample taps passed");
 }

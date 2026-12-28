@@ -291,6 +291,11 @@ bool piccoWaitInt(int8_t irq, unsigned long timeoutMs);
 
 bool InputManager::prepareForDeepSleep() {
   endBufferedTouch();
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  // Some sleeps keep the touch controller powered: let it slow down again. startPlusTouch() sets the
+  // full rate at the next start.
+  if (BoardConfig::isMetalioEInk4Plus() && touchDataEnabled) return ft5x06WriteReg(FT6336U_AUTO_MONITOR, 0x01);
+#endif
 #if FREEINK_DEVICE_EEGO_A4 && FREEINK_TOUCH_GSLX680
   if (const auto& t = BoardConfig::ACTIVE.touch; t.controller == BoardConfig::TouchController::Gslx680) {
     waitForTouchInit();  // a charger-only boot can sleep while the controller still boots
@@ -2048,8 +2053,12 @@ bool InputManager::startPlusTouch() {
   if (!plusTouchModePending) return true;
   if (!freeink::metalioplus::touchSettled()) return false;
   // FT6336U polling mode (as the vendor firmware): INT stays low while touched.
-  ft5x06WriteReg(0xA4, 0x00);
-  plusTouchModePending = false;
+  const bool polling = ft5x06WriteReg(0xA4, 0x00);
+  // Stay at the full scan rate. By default the controller drops to about 25 scans a second after a
+  // while without touch (datasheet), so a quick tap can end before the two samples a tap needs.
+  const bool fullRate = ft5x06WriteReg(FT6336U_AUTO_MONITOR, 0x00);
+  // Read touches either way; a failed write is tried again with the next sample.
+  plusTouchModePending = !(polling && fullRate);
   return true;
 }
 #endif

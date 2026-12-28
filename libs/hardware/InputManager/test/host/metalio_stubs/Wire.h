@@ -6,6 +6,7 @@
 struct WireStub {
   std::array<uint8_t,8> expander{255,255,255,255,0,0,255,255};
   std::array<uint8_t,11> touch{};
+  std::array<int,256> touchRegs=[] { std::array<int,256> r{}; r.fill(-1); return r; }();  // -1: never written
   std::vector<std::vector<uint8_t>> writes;
   std::vector<uint8_t> tx,rx;
   uint8_t address=0,reg=0;
@@ -25,6 +26,7 @@ struct WireStub {
   int endTransmission(bool=true) {
     if ((address==0x20 && expanderDown()) || ((address==0x15 || address==0x38) && failTouch)) return 1;
     if (!tx.empty()) reg=tx[0];
+    if (address==0x38 && tx.size()==2) touchRegs[tx[0]]=tx[1];
     if (address==0x20 && tx.size()>1) {
       writes.push_back(tx);
       for(size_t i=1;i<tx.size();++i) expander.at(reg+i-1)=tx[i];

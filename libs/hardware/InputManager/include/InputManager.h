@@ -396,7 +396,9 @@ class InputManager {
   void beginCst816s();
   void pollCst816s(unsigned long now);
 #if FREEINK_DEVICE_METALIO_EINK4_PLUS
-  // False while the FT6336U is still starting; sets its polling mode once it has.
+  // CTRL: 1 lets the controller scan slowly when idle (its default), 0 keeps the full scan rate.
+  static constexpr uint8_t FT6336U_AUTO_MONITOR = 0x86;
+  // False while the FT6336U is still starting; sets its polling mode and scan rate once it has.
   bool startPlusTouch();
   bool plusTouchModePending = false;
 #endif
