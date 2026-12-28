@@ -40,7 +40,7 @@ reads VER only: ignore the two leading `0x00` bytes and check byte 2.
 | 0x40 | BOE 4.28 | UC8179 | Xteink, X4 Pro |
 | 0x02 / 0x03 | QY 4.28 | UC8279 | stock table, 260917 registry |
 | 0x41 / 0x42 | BOE 4.28 D / E | UC8279 | Xteink, X4 Pro |
-| 0x67 | UC8279, OTP waveforms only (no grayscale) | UC8279 | 260917 registry |
+| 0x67 | UC8279, no tables of its own; the X4 Pro uses the ZHX ones for grays | UC8279 | 260917 registry |
 | 0x68 / 0x69 | ZHX 4.28 / 4.42 | UC8279 | stock table |
 
 A UC81xx answer is normally confirmed by a driven FLG status (BUSY_N set) plus a

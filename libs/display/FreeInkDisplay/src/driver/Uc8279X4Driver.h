@@ -1,5 +1,6 @@
 #pragma once
 
+#include "X4ProHeldGray.h"
 #include "X4ProTextAa.h"
 
 // UC8279 panel driver — Xteink X4 Pro production runs that ship an UltraChip
@@ -107,10 +108,13 @@ class Uc8279X4Driver : public PanelDriver {
   // the absolute fold + post-DRF base restore (base = plane0 & plane1) fixes
   // both. Single-byte CDI (constant 0x97), PSR rewritten before DRF, panel LEFT
   // POWERED (vendor).
-  // Defined in the .cpp: reports unsupported for LUT_VER 0x67, a variant
-  // stock's panel LUT registry (X4 Pro 260917 build) recognizes but ships no
+  // Defined in the .cpp: outside the X4 Pro and the reader's text pass it reports
+  // unsupported for LUT_VER 0x67, a variant stock's panel LUT registry (X4 Pro 260917 build) recognizes but ships no
   // external-LUT tables for — that panel runs OTP waveforms only.
   GrayscaleCapabilities grayscaleCapabilities(GrayscaleMode mode = GrayscaleMode::Overlay) const override;
+#if FREEINK_DEVICE_X4PRO
+  int grayChangePercent(const uint8_t* lsb, const uint8_t* msb) override;
+#endif
   void beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMode mode, RefreshMode fallback, bool turnOff) override;
   void copyGrayscaleLsb(EpdBus& bus, const uint8_t* lsb) override;
   void copyGrayscaleMsb(EpdBus& bus, const uint8_t* msb) override;
@@ -160,6 +164,14 @@ class Uc8279X4Driver : public PanelDriver {
   // GC flash. Ported from the UC8179 sibling; the base is restored to DTM1 after.
   void transitionGrayscaleBase(EpdBus& bus, const uint8_t* fb, bool turnOff);
   void runGrayscalePrecondition(EpdBus& bus);
+  // Window of the visible gates, settings and tables of the pass to black and white.
+  // Follow it with PON, a refresh and PTOUT.
+  void loadBaseTransition(EpdBus& bus, bool holdWhite);
+#if FREEINK_DEVICE_X4PRO
+  // Load _held from whatever last reached the glass, if known.
+  bool loadShownTones();
+  void displayHeldGray(EpdBus& bus, bool turnOff);
+#endif
 
   const Uc8279X4Config& _cfg;
 
@@ -183,6 +195,12 @@ class Uc8279X4Driver : public PanelDriver {
   bool _absoluteGrayPlanes = false;
   bool _absoluteInput = false;
   bool _directGrayPass = false;
+  bool _directGrayOnPanel = false;
+  // The voltages of the image packet are still in the registers. The held pass
+  // needs the panel's own, which only a reset brings back.
+  bool _imageVoltages = false;
+  // For GrayscaleMode::Held. X4 Pro only.
+  X4ProHeldGray _held;
   // True once a grayscale (AA) refresh has run. Gates the non-flashing base
   // transition + precondition (both need a valid previous page in DTM1).
   bool _grayRefreshedOnce = false;

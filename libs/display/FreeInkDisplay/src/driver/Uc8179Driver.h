@@ -1,5 +1,6 @@
 #pragma once
 
+#include "X4ProHeldGray.h"
 #include "X4ProTextAa.h"
 
 // UC8179 panel driver — Xteink X4 / X4 Pro, newer production run (800x480 B/W).
@@ -107,7 +108,7 @@ class Uc8179Driver : public PanelDriver {
       return {GrayscaleEncoding::AbsolutePlanes,
               mode == GrayscaleMode::Direct ? GrayscaleBase::Combined : GrayscaleBase::Separate, false, false, false};
     if (mode == GrayscaleMode::Held) {
-      if (!_tones) return {};
+      if (!_held.ready()) return {};
       return {GrayscaleEncoding::AbsolutePlanes, GrayscaleBase::Combined, false, false, false};
     }
     if (mode != GrayscaleMode::Overlay) return {};
@@ -199,21 +200,10 @@ class Uc8179Driver : public PanelDriver {
   bool _directGrayConfigured = false;
   uint8_t _directGrayPlanes = 0;
 
-  // Held passes (GrayscaleMode::Held) compare the new frame with the tones on
-  // the glass. Five planes in PSRAM: the shown frame and the one being uploaded,
-  // each as absolute plane0 and plane1 (the two pairs swap after a refresh),
-  // and the soft edges. X4 Pro only; without them there are no held passes.
-  uint8_t* _tones = nullptr;
-  bool _shownFirst = true;    // which pair holds the shown frame
-  bool _shownValid = false;   // the shown pair matches the glass
-  bool _heldPass = false;
-  uint8_t _heldPlanes = 0;
-  uint8_t* shownTone(unsigned plane) const { return _tones + _bufferSize * ((_shownFirst ? 0 : 2) + plane); }
-  uint8_t* nextTone(unsigned plane) const { return _tones + _bufferSize * ((_shownFirst ? 2 : 0) + plane); }
-  // A book page's soft edges, recorded as black but still gray on the glass.
-  uint8_t* softEdges() const { return _tones + _bufferSize * 4; }
+  // For GrayscaleMode::Held. X4 Pro only.
+  X4ProHeldGray _held;
 #if FREEINK_DEVICE_X4PRO
-  // Make the shown pair valid from whatever last reached the glass, if known.
+  // Load _held from whatever last reached the glass, if known.
   bool loadShownTones();
   void displayHeldGray(EpdBus& bus, bool turnOff);
   // One waveform of a held pass over the planes just streamed.

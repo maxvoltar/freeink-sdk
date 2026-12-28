@@ -323,8 +323,6 @@ void Uc8179Driver::begin(EpdBus& bus) {
   _directGrayConfigured = false;
   _directGrayPass = false;
   _directGrayPlanes = 0;
-  _shownValid = false;
-  _heldPass = false;
   _needFullClear = true;
   _oldPlaneValid = false;
   _redriveAfterGray = false;
@@ -332,12 +330,9 @@ void Uc8179Driver::begin(EpdBus& bus) {
   if (_grayBase == nullptr) {
     _grayBase = static_cast<uint8_t*>(heap_caps_malloc(_bufferSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
   }
-#if FREEINK_DEVICE_X4PRO
-  // Without it there are no held passes, and hosts use the overlay path.
-  if (_tones == nullptr && BoardConfig::isX4Pro()) {
-    _tones = static_cast<uint8_t*>(heap_caps_malloc(_bufferSize * 5, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-  }
 #endif
+#if FREEINK_DEVICE_X4PRO
+  _held.allocate(BoardConfig::isX4Pro(), _wb, _h);
 #endif
   bus.reset(50);
   initController(bus);
@@ -382,7 +377,7 @@ void Uc8179Driver::transitionGrayscaleBase(EpdBus& bus, const uint8_t* fb, bool 
 }
 
 bool Uc8179Driver::transitionGrayscaleBaseStart(EpdBus& bus, const uint8_t* fb) {
-  _shownValid = false;
+  _held.forget();
   _textAa.invalidate();
   _grayBaseValid = false;
   _absoluteGrayPlanes = false;
@@ -518,7 +513,7 @@ bool Uc8179Driver::startBw(EpdBus& bus, const uint8_t* fb, RefreshMode mode, boo
   if (mode == RefreshMode::Fast && _textAaRestoreOwed && !_readerRefresh) mode = RefreshMode::Half;
   restoreTextAaBaseline(bus, mode == RefreshMode::Fast);
   _textAa.invalidate();
-  _shownValid = false;
+  _held.forget();
   restoreBwConfiguration(bus);
   _absoluteInput = false;
   _directGrayPass = false;
@@ -641,8 +636,8 @@ void Uc8179Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
 
 void Uc8179Driver::requestResync(uint8_t settlePasses) {
   // The facade ends every Direct pass with this call; its tones are on the glass.
-  if (!_directGrayOnPanel) _shownValid = false;
-  _heldPass = false;
+  if (!_directGrayOnPanel) _held.forget();
+  _held.cancel();
   _textAa.invalidate();
   _textAaRestoreOwed = false;
   _absoluteInput = false;
@@ -655,8 +650,8 @@ void Uc8179Driver::requestResync(uint8_t settlePasses) {
 void Uc8179Driver::skipInitialResync() { _needFullClear = false; }
 
 void Uc8179Driver::deepSleep(EpdBus& bus) {
-  _shownValid = false;
-  _heldPass = false;
+  _held.forget();
+  _held.cancel();
   _textAa.invalidate();
   _textAaRestoreOwed = false;
   _directGrayOnPanel = false;
@@ -745,12 +740,11 @@ void Uc8179Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMode 
                                   bool turnOff) {
   if (mode == GrayscaleMode::Held) {
     // Nothing reaches the panel before displayGray() has both planes.
-    _heldPass = true;
-    _heldPlanes = 0;
+    _held.begin();
     return;
   }
-  _heldPass = false;
-  _shownValid = false;
+  _held.cancel();
+  _held.forget();
   if (mode == GrayscaleMode::Overlay && _readerRefresh && _textAa.ready()) {
     restoreBwConfiguration(bus);
     _directGrayPass = false;
@@ -800,13 +794,8 @@ void Uc8179Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMode 
 }
 
 void Uc8179Driver::copyGrayscaleLsb(EpdBus& bus, const uint8_t* lsb) {
-  if (_heldPass || _directGrayPass) {
-    if (lsb && _tones) memcpy(nextTone(0), lsb, _bufferSize);
-    if (_heldPass) {
-      if (lsb) _heldPlanes |= 1;
-      return;
-    }
-  }
+  if (_held.active() || _directGrayPass) _held.stage(0, lsb);
+  if (_held.active()) return;
   if (_textAa.active()) { _textAa.stage(0, lsb, 0, _h); return; }
   if (!lsb) return;
   if (_absoluteInput) {
@@ -840,13 +829,8 @@ void Uc8179Driver::copyGrayscaleLsb(EpdBus& bus, const uint8_t* lsb) {
 }
 
 void Uc8179Driver::copyGrayscaleMsb(EpdBus& bus, const uint8_t* msb) {
-  if (_heldPass || _directGrayPass) {
-    if (msb && _tones) memcpy(nextTone(1), msb, _bufferSize);
-    if (_heldPass) {
-      if (msb) _heldPlanes |= 2;
-      return;
-    }
-  }
+  if (_held.active() || _directGrayPass) _held.stage(1, msb);
+  if (_held.active()) return;
   if (_textAa.active()) { _textAa.stage(1, msb, 0, _h); return; }
   if (!msb) return;
   if (_absoluteInput) {
@@ -890,7 +874,7 @@ void Uc8179Driver::displayTextPage(EpdBus& bus, bool turnOff) {
   using Page = TextPagePolicy::Page;
   Page page = _textPolicy.next();
   // A closed menu is not a page turn: the periodic pass would drive the soft edges
-  // still on the glass again. It stays due for the next page.
+  // still on the glass again. It waits for a later page.
   if (page == Page::Periodic && _textAa.softHeld()) page = Page::Normal;
   // The UC8179 rows are stock's conversions of these profiles; stock takes
   // the charge doses from the profiles themselves.
@@ -978,39 +962,19 @@ void Uc8179Driver::finishTextPage(EpdBus& bus) {
 
 #if FREEINK_DEVICE_X4PRO
 bool Uc8179Driver::loadShownTones() {
-  if (!_tones) return false;
-  if (_shownValid) return true;
+  if (!_held.ready()) return false;
+  if (_held.known()) return true;
   if (_needFullClear) return false;
-  const uint8_t* bw = nullptr;
-  uint8_t flip = 0;
-  memset(softEdges(), 0, _bufferSize);
   if (_textAa.onPanel() && !_textAa.active()) {
-    // A book page: its soft edges count as ink, as in the frame of a menu over it.
-    bw = _textAa.ink();
-    flip = 0xFF;
-    for (uint32_t i = 0; i < _bufferSize; i++) softEdges()[i] = _textAa.base()[i] & bw[i];
+    _held.showsPage(_textAa);
   } else if (_grayBaseValid && _bwPlanesSynced && _oldPlaneValid) {
-    bw = _grayBase;  // the last black and white frame
+    _held.showsFrame(_grayBase);  // the last black and white frame
   }
-  if (!bw) return false;
-  uint8_t* const p0 = shownTone(0);
-  uint8_t* const p1 = shownTone(1);
-  for (uint32_t i = 0; i < _bufferSize; i++) p0[i] = p1[i] = static_cast<uint8_t>(bw[i] ^ flip);
-  _shownValid = true;
-  return true;
+  return _held.known();
 }
 
 int Uc8179Driver::grayChangePercent(const uint8_t* lsb, const uint8_t* msb) {
-  if (!lsb || !msb || !loadShownTones()) return -1;
-  const uint8_t* const p0 = shownTone(0);
-  const uint8_t* const p1 = shownTone(1);
-  uint32_t changed = 0;
-  for (uint32_t i = 0; i < _bufferSize; i++) {
-    const uint8_t d = static_cast<uint8_t>((p0[i] ^ lsb[i]) | (p1[i] ^ msb[i]));
-    if (d) changed += static_cast<uint32_t>(__builtin_popcount(d));
-  }
-  const uint32_t pixels = _bufferSize * 8;
-  return static_cast<int>((changed * 100 + pixels - 1) / pixels);
+  return lsb && msb && loadShownTones() ? _held.changePercent(lsb, msb) : -1;
 }
 
 void Uc8179Driver::runHeldPass(EpdBus& bus, const uint8_t (*tables)[43], const char* tag) {
@@ -1041,70 +1005,33 @@ void Uc8179Driver::runHeldPass(EpdBus& bus, const uint8_t (*tables)[43], const c
 // path takes every gray on the panel back to black and lifts it again on each
 // frame, which blinks all of them for a change anywhere on the screen.
 void Uc8179Driver::displayHeldGray(EpdBus& bus, bool turnOff) {
-  _heldPass = false;
-  if (_heldPlanes != 3 || !loadShownTones()) return;
-  const uint8_t* const o0 = shownTone(0);
-  const uint8_t* const o1 = shownTone(1);
-  const uint8_t* const n0 = nextTone(0);
-  const uint8_t* const n1 = nextTone(1);
-  uint8_t* const soft = softEdges();
-  // The pixels to drive. A soft edge stays as it is while nothing around it moves:
-  // that is the page showing through. Next to a change it is under something new.
-  // The side of a letter runs along the bytes, so the rows beside it count too.
-  const auto changed = [&](uint32_t i) { return static_cast<uint8_t>((o0[i] ^ n0[i]) | (o1[i] ^ n1[i])); };
-  const auto driven = [&](uint32_t i) {
-    const uint8_t d = changed(i);
-    if (!soft[i]) return d;
-    const uint32_t row = _wb;
-    const bool near = d || (i >= row && changed(i - row)) || (i + row < _bufferSize && changed(i + row)) ||
-                      (i >= 2 * row && changed(i - 2 * row)) || (i + 2 * row < _bufferSize && changed(i + 2 * row));
-    return static_cast<uint8_t>(near ? d | soft[i] : 0);
-  };
-  // Selector planes of the base (see kHeldBase) and of the lift (kHeldLift).
-  enum class Plane : uint8_t { Base0, Base1, Lift0, Lift1, White };
-  const auto stream = [&](uint8_t ramCmd, Plane plane) {
+  _held.cancel();
+  if (!_held.complete() || !loadShownTones()) return;
+  using Bits = X4ProHeldGray::Bits;
+  const auto stream = [&](uint8_t ramCmd, Bits bits) {
     uint8_t row[128];
     bus.cmd(ramCmd);
     auto txn = bus.beginTxn();
     for (int y = static_cast<int>(_h) - 1; y >= 0; y--) {
-      uint32_t i = static_cast<uint32_t>(y) * _wb;
-      for (uint16_t x = 0; x < _wb; x++, i++) {
-        const uint8_t drive = driven(i);
-        const uint8_t same = static_cast<uint8_t>(~drive);
-        const uint8_t wasWhite = o0[i] & o1[i];
-        const uint8_t white = n0[i] & n1[i];
-        switch (plane) {
-          case Plane::Base0: row[x] = static_cast<uint8_t>(same | ((wasWhite | soft[i]) & ~white)); break;
-          case Plane::Base1: row[x] = static_cast<uint8_t>(same | (white & ~wasWhite)); break;
-          case Plane::Lift0: row[x] = n0[i] & drive; break;
-          case Plane::Lift1: row[x] = n1[i] & drive; break;
-          case Plane::White: row[x] = white; break;
-        }
-      }
+      _held.row(bits, static_cast<uint32_t>(y) * _wb, row);
       txn.writeBytes(row, _wb);
     }
     memset(row, 0xFF, _wb);
     for (uint16_t y = _h; y < _tresH; y++) txn.writeBytes(row, _wb);
   };
 
-  bool changes = false;
-  bool lifts = false;  // some changed pixel ends in a gray
-  for (uint32_t i = 0; i < _bufferSize && !lifts; i++) {
-    const uint8_t d = driven(i);
-    changes |= d != 0;
-    lifts = (d & (n0[i] ^ n1[i])) != 0;
-  }
-  if (changes) {
+  const auto changes = _held.changes();
+  if (changes.any) {
     finishTextPage(bus);
     _textAaRestoreOwed = false;
     restoreBwConfiguration(bus);  // after a Direct frame
     bus.waitBusy(" 8179_held_ready");
-    stream(CMD_DTM1, Plane::Base0);
-    stream(CMD_DTM2, Plane::Base1);
+    stream(CMD_DTM1, Bits::Base0);
+    stream(CMD_DTM2, Bits::Base1);
     runHeldPass(bus, kHeldBase, " 8179_held_base_DRF");
-    if (lifts) {
-      stream(CMD_DTM1, Plane::Lift0);
-      stream(CMD_DTM2, Plane::Lift1);
+    if (changes.grays) {
+      stream(CMD_DTM1, Bits::Tone0);
+      stream(CMD_DTM2, Bits::Tone1);
       runHeldPass(bus, kHeldLift, " 8179_held_lift_DRF");
     }
     bus.cmd(CMD_VCOM_DATA_INTERVAL);
@@ -1112,11 +1039,9 @@ void Uc8179Driver::displayHeldGray(EpdBus& bus, bool turnOff) {
     bus.data(CDI_INTERVAL);
     // Leave what an overlay pass leaves: both planes hold the B/W base, with
     // every gray as black, and the next Fast B/W frame starts from it.
-    stream(CMD_DTM1, Plane::White);
-    stream(CMD_DTM2, Plane::White);
-    for (uint32_t i = 0; i < _bufferSize; i++) soft[i] &= static_cast<uint8_t>(~driven(i));
-    _textAa.recordFrame(n0, n1, soft);
-    _shownFirst = !_shownFirst;
+    stream(CMD_DTM1, Bits::White);
+    stream(CMD_DTM2, Bits::White);
+    _held.commit(_textAa);
     _grayBaseValid = false;
     _absoluteGrayPlanes = false;
     _absoluteInput = false;
@@ -1137,7 +1062,7 @@ void Uc8179Driver::displayHeldGray(EpdBus& bus, bool turnOff) {
 void Uc8179Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, const unsigned char* lut,
                                bool factoryMode) {
 #if FREEINK_DEVICE_X4PRO
-  if (_heldPass) {
+  if (_held.active()) {
     displayHeldGray(bus, turnOff);
     return;
   }
@@ -1163,11 +1088,7 @@ void Uc8179Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, con
     bus.cmd(CMD_DISPLAY_REFRESH);
     bus.waitBusy(" 8179_DIRECT_GRAY_DRF");
     _directGrayOnPanel = true;
-    if (_tones) {
-      memset(softEdges(), 0, _bufferSize);
-      _shownFirst = !_shownFirst;
-      _shownValid = true;
-    }
+    _held.shown();
     _directBaseValid = _grayBase != nullptr && fb != nullptr;
     if (_directBaseValid) memcpy(_grayBase, fb, _bufferSize);
     _directGrayPass = false;

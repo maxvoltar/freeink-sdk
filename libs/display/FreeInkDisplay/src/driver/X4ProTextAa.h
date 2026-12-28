@@ -126,8 +126,8 @@ public:
   }
   // Another kind of frame is on the glass, given as absolute planes plus `soft`:
   // the soft edges of the last page that are still there. The next text page then
-  // holds what stays, as it does after a page.
-  void recordFrame(const uint8_t* plane0, const uint8_t* plane1, const uint8_t* soft) {
+  // holds what stays, as it does after a page. `overPage`: the frame was drawn over one.
+  void recordFrame(const uint8_t* plane0, const uint8_t* plane1, const uint8_t* soft, bool overPage) {
     invalidate();
     if (!ready() || _holdGray) return;
     uint8_t* const ink = _storage + _size * 3;
@@ -140,9 +140,13 @@ public:
       pageWhite[i] = static_cast<uint8_t>(~(pageBlack[i] | soft[i]));
     }
     _history = _pageValid = _softHeld = true;
+    _overPage = overPage;
   }
   // The next page follows recordFrame(), not another page.
   bool softHeld() const { return _softHeld; }
+  // ... and the held frames since then started from a page: a menu over it, or a
+  // screen that replaced it with few enough changes.
+  bool overPage() const { return _softHeld && _overPage; }
   void begin(const uint8_t *bw) {
     _window = {};
     _active = ready() && bw;
@@ -414,6 +418,7 @@ private:
   bool _active = false, _onPanel = false, _history = false,
        _chargeValid = false, _failed = false, _holdGray = false,
        _paged = false, _pageValid = false, _passHoldsGray = false,
+       _overPage = false,
        _softHeld = false;  // recordFrame(): the next page keeps the soft edges
 };
 } // namespace freeink

@@ -301,6 +301,7 @@ void Uc8279X4Driver::initController(EpdBus& bus) {
 
   _isScreenOn = false;
   _vcomDefault = false;
+  _imageVoltages = false;
   _grayRefreshedOnce = false;
 }
 
@@ -308,6 +309,7 @@ void Uc8279X4Driver::begin(EpdBus& bus) {
   _s3Stock = BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro || BoardConfig::isX4Classic();
   _textAa.allocate(_s3Stock, _wb, _h);
   _textPolicy.reset();
+  _directGrayOnPanel = false;
   _grayImagePass = false;
   _absoluteInput = false;
   _directGrayPass = false;
@@ -326,6 +328,9 @@ void Uc8279X4Driver::begin(EpdBus& bus) {
     _grayBase = static_cast<uint8_t*>(heap_caps_malloc(_bufferSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (_grayBase == nullptr) _grayBase = static_cast<uint8_t*>(malloc(_bufferSize));
   }
+#if FREEINK_DEVICE_X4PRO
+  _held.allocate(BoardConfig::isX4Pro(), _wb, _h);
+#endif
   _grayBaseValid = false;
   _absoluteGrayPlanes = false;
 }
@@ -427,6 +432,8 @@ bool Uc8279X4Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t*
   // clean (Half) refresh, which clears the page's ghost from the new screen.
   if (mode == RefreshMode::Fast && _textAa.onPanel() && !_readerRefresh) mode = RefreshMode::Half;
   _textAa.invalidate();
+  _held.forget();
+  _directGrayOnPanel = false;
   _grayImagePass = false;
   _absoluteInput = false;
   _directGrayPass = false;
@@ -587,6 +594,9 @@ void Uc8279X4Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
 }
 
 void Uc8279X4Driver::requestResync(uint8_t settlePasses) {
+  // The facade ends every Direct pass with this call; its tones are on the glass.
+  if (!_directGrayOnPanel) _held.forget();
+  _held.cancel();
   _textAa.invalidate();
   _grayImagePass = false;
   _absoluteInput = false;
@@ -608,6 +618,9 @@ void Uc8279X4Driver::imageGrayLevels(uint8_t levels[4]) const {
 }
 
 void Uc8279X4Driver::deepSleep(EpdBus& bus) {
+  _held.forget();
+  _held.cancel();
+  _directGrayOnPanel = false;
   _textAa.invalidate();
   _grayImagePass = false;
   _absoluteInput = false;
@@ -635,12 +648,21 @@ GrayscaleCapabilities Uc8279X4Driver::grayscaleCapabilities(GrayscaleMode mode) 
   if (mode == GrayscaleMode::Absolute || mode == GrayscaleMode::Direct)
     return {GrayscaleEncoding::AbsolutePlanes,
             mode == GrayscaleMode::Direct ? GrayscaleBase::Combined : GrayscaleBase::Separate, false, false, false};
+  if (mode == GrayscaleMode::Held && _held.ready())
+    return {GrayscaleEncoding::AbsolutePlanes, GrayscaleBase::Combined, false, false, false};
   if (mode != GrayscaleMode::Overlay) return {};
   return {GrayscaleEncoding::OverlayMasks, GrayscaleBase::Separate, false, false, false};
 }
 
 void Uc8279X4Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMode mode, RefreshMode fallback,
                                     bool turnOff) {
+  if (mode == GrayscaleMode::Held) {
+    _held.begin();  // nothing reaches the panel before displayGray() has both planes
+    return;
+  }
+  _held.cancel();
+  _held.forget();
+  _directGrayOnPanel = false;
   if (mode == GrayscaleMode::Overlay && _readerRefresh && _textAa.ready()) {
     if (fallback != RefreshMode::Fast || _needFullClear) {
       // Stock runs a full refresh asked for inside the reader as the clean
@@ -675,6 +697,8 @@ void Uc8279X4Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMod
 }
 
 void Uc8279X4Driver::copyGrayscaleLsb(EpdBus& bus, const uint8_t* lsb) {
+  if (_held.active() || _directGrayPass) _held.stage(0, lsb);
+  if (_held.active()) return;
   if (_textAa.active()) { _textAa.stage(0, lsb, 0, _h); return; }
   if (!lsb) return;
   if (_absoluteInput) {
@@ -704,6 +728,8 @@ void Uc8279X4Driver::copyGrayscaleLsb(EpdBus& bus, const uint8_t* lsb) {
 #endif
 
 void Uc8279X4Driver::copyGrayscaleMsb(EpdBus& bus, const uint8_t* msb) {
+  if (_held.active() || _directGrayPass) _held.stage(1, msb);
+  if (_held.active()) return;
   if (_textAa.active()) { _textAa.stage(1, msb, 0, _h); return; }
   if (!msb) return;
   if (_absoluteInput) {
@@ -746,9 +772,13 @@ void Uc8279X4Driver::writeGrayscalePlaneStrip(EpdBus& bus, GrayPlane plane, cons
 void Uc8279X4Driver::displayTextPage(EpdBus& bus, bool turnOff) {
   using Page = TextPagePolicy::Page;
   Page page = _textPolicy.next();
+  // A closed menu is not a page turn: the periodic pass would drive the soft edges
+  // still on the glass again. It waits for a later page.
+  if (page == Page::Periodic && _textAa.softHeld()) page = Page::Normal;
   // ZHX 0x68: balance the initial page and avoid re-driving static ink on periodic turns.
   if (BoardConfig::ACTIVE.displayControllerVariant == 0x68) {
-    page = !_textAa.onPanel() || page == Page::Clean || page == Page::First ? Page::Clean : Page::Normal;
+    const bool initial = !_textAa.onPanel() && !_textAa.overPage();
+    page = initial || page == Page::Clean || page == Page::First ? Page::Clean : Page::Normal;
   }
   const uint8_t* profile = page == Page::Clean      ? kTextUc8279Clean
                            : page == Page::First    ? kTextUc8279First
@@ -815,8 +845,121 @@ void Uc8279X4Driver::finishTextPage(EpdBus& bus) {
   }
 }
 
+#if FREEINK_DEVICE_X4PRO
+bool Uc8279X4Driver::loadShownTones() {
+  if (!_held.ready()) return false;
+  if (_held.known()) return true;
+  if (_needFullClear) return false;
+  if (_textAa.onPanel() && !_textAa.active()) {
+    _held.showsPage(_textAa);
+  } else if (_grayBaseValid && !_absoluteGrayPlanes && !_pendingRefresh && _oldPlaneValid) {
+    _held.showsFrame(_grayBase);  // the last black and white frame
+  }
+  return _held.known();
+}
+
+int Uc8279X4Driver::grayChangePercent(const uint8_t* lsb, const uint8_t* msb) {
+  return lsb && msb && loadShownTones() ? _held.changePercent(lsb, msb) : -1;
+}
+
+// A four-tone frame that drives only the pixels whose tone changes, as on the
+// UC8179. It runs the tables of the overlay path (the base transition, then the
+// AA bank), so a changed pixel gets the same doses, and one that keeps its tone
+// gets none.
+void Uc8279X4Driver::displayHeldGray(EpdBus& bus, bool turnOff) {
+  _held.cancel();
+  if (!_held.complete() || !loadShownTones()) return;
+  static_assert(!FREEINK_UC8279X4_ROWREV && !FREEINK_UC8279X4_XMIRROR, "held passes send rows as they are");
+  using Bits = X4ProHeldGray::Bits;
+  // Gates outside the visible ones get `pad`: a selector that is not driven.
+  const auto stream = [&](uint8_t ramCmd, uint8_t pad, Bits bits) {
+    uint8_t row[128];
+    bus.cmd(ramCmd);
+    auto txn = bus.beginTxn();
+    memset(row, pad, _wb);
+    for (uint16_t y = 0; y < _cfg.gateOffset; y++) txn.writeBytes(row, _wb);
+    for (uint32_t i = 0; i < _bufferSize; i += _wb) {
+      _held.row(bits, i, row);
+      txn.writeBytes(row, _wb);
+    }
+    memset(row, pad, _wb);
+    for (uint16_t y = _cfg.gateOffset + _h; y < _tresH; y++) txn.writeBytes(row, _wb);
+  };
+  const auto activate = [&](const char* tag) {
+    powerOnIfNeeded(bus, " 8279x4_held_PON");
+    bus.cmd(CMD_PANEL_SETTING);  // PON reloads the panel's own
+    bus.data(_cfg.psr0);
+    bus.data(psr1());
+    bus.cmd(CMD_DISPLAY_REFRESH);
+    bus.waitRefreshComplete(tag);
+  };
+
+  const auto changes = _held.changes();
+  if (changes.any) {
+    finishTextPage(bus);
+    if (_imageVoltages) {
+      if (_isScreenOn) {
+        bus.cmd(CMD_POWER_OFF);
+        bus.waitBusy(" 8279x4_held_POF");
+      }
+      bus.reset(50);
+      initController(bus);
+    }
+    bus.waitBusy(" 8279x4_held_ready");
+
+    // To black and white: runGrayscalePrecondition(), but a pixel that keeps its tone idles.
+    stream(CMD_DTM1, 0xFF, Bits::Base0);
+    stream(CMD_DTM2, 0xFF, Bits::Base1);
+    loadBaseTransition(bus, /*holdWhite=*/true);
+    activate(" 8279x4_held_base_DRF");
+    bus.cmd(CMD_PARTIAL_OUT);
+
+    if (changes.grays) {
+      // The AA bank, with a selector for "not driven": both grays share a dose in
+      // it. 0x22 and 0x23, which the border can follow, lighten as in the bank.
+      static constexpr uint8_t kRow[5] = {0, 1, 2, 4, 0};  // bank rows: VCOM, black, gray, white, none
+      stream(CMD_DTM1, 0x00, Bits::Solid);
+      stream(CMD_DTM2, 0x00, Bits::NotWhite);
+      const GrayLut* const bank = selectAaLuts();
+      for (uint8_t t = 0; t < 5; ++t) {
+        bus.cmd(static_cast<uint8_t>(0x20 + t));
+        bus.data(bank[kRow[t]].data, GRAY_LUT_LEN);
+      }
+      bus.cmd(CMD_VCOM_DATA_INTERVAL);
+      bus.data(_cfg.cdiAa);
+      activate(" 8279x4_held_lift_DRF");
+    }
+
+    // Leave what an overlay pass leaves: both planes hold the B/W base, with
+    // every gray as black, and the next Fast B/W frame starts from it.
+    stream(CMD_DTM1, 0xFF, Bits::White);
+    stream(CMD_DTM2, 0xFF, Bits::White);
+    _held.commit(_textAa);
+    _directGrayOnPanel = false;
+    _grayBaseValid = false;
+    _absoluteGrayPlanes = false;
+    _absoluteInput = false;
+    _oldPlaneValid = true;
+    _needFullClear = false;
+    _grayRefreshedOnce = true;
+    _redriveAfterGray = true;
+  }
+  if (turnOff && _isScreenOn) {
+    bus.cmd(CMD_POWER_OFF);
+    bus.waitBusy(" 8279x4_held_POF");
+    _isScreenOn = false;
+  }
+}
+#endif
+
 void Uc8279X4Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, const unsigned char* lut,
                                  bool factoryMode) {
+#if FREEINK_DEVICE_X4PRO
+  if (_held.active()) {
+    displayHeldGray(bus, turnOff);
+    return;
+  }
+#endif
   if (_textAa.active()) {
     displayTextPage(bus, turnOff);
     return;
@@ -847,6 +990,7 @@ void Uc8279X4Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, c
     bus.cmd(CMD_VCOM_DC);
     bus.data(imagePacket[5]);
     _vcomDefault = false;  // restored by the next refresh's power-on
+    _imageVoltages = true;
     for (unsigned i = 0; i < 5; ++i) {
       bus.cmd(kQualityLutReg[i]);
       bus.data(imagePacket + 9 + i * GRAY_LUT_LEN, GRAY_LUT_LEN);
@@ -911,7 +1055,11 @@ void Uc8279X4Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, c
 
   // The next Fast paint after an overlay uses the stock transition (display()).
   _redriveAfterGray = !_directGrayPass;
-  if (_directGrayPass) _needFullClear = true;
+  if (_directGrayPass) {
+    _needFullClear = true;
+    _held.shown();
+    _directGrayOnPanel = true;
+  }
   _grayImagePass = false;
   _absoluteInput = false;
   _directGrayPass = false;
@@ -933,6 +1081,8 @@ void Uc8279X4Driver::displayGrayscaleBase(EpdBus& bus, const uint8_t* fb, Refres
 void Uc8279X4Driver::transitionGrayscaleBase(EpdBus& bus, const uint8_t* fb, bool turnOff) {
   if (!fb) return;
   _textAa.invalidate();
+  _held.forget();
+  _directGrayOnPanel = false;
   // Snapshot the new B/W base for the AA fold that follows.
   _grayBaseValid = false;
   _absoluteGrayPlanes = false;
@@ -958,15 +1108,9 @@ void Uc8279X4Driver::transitionGrayscaleBase(EpdBus& bus, const uint8_t* fb, boo
   }
 }
 
-// Stock's UC8279_aa_prebw_mid pre-conditioning pass (byte-exact order from
-// Factory.bin FUN_4214d3a0): PTIN -> PTL(full window, +120 gate offset) ->
-// PSR(REG=1) -> PFS -> gate scan -> CDI 0xD7 -> CCSET -> TSSET(fast) -> upload
-// the 5 settle LUTs -> PON -> DRF -> PTOUT. Requires a valid previous page in
-// DTM1 and the new base in DTM2.
-void Uc8279X4Driver::runGrayscalePrecondition(EpdBus& bus) {
-  if (!_oldPlaneValid || !_grayRefreshedOnce) return;
-  bus.waitBusy(" 8279x4_gray_pre_ready");
-
+// Full window, settings and tables of the pass to black and white. `holdWhite`:
+// (1,1) is not driven, instead of topping up white that stays.
+void Uc8279X4Driver::loadBaseTransition(EpdBus& bus, bool holdWhite) {
   const uint16_t xEnd = static_cast<uint16_t>(_w - 1);
   const uint16_t yStart = _cfg.gateOffset;
   const uint16_t yEnd = static_cast<uint16_t>(_cfg.gateOffset + _h - 1);
@@ -981,7 +1125,6 @@ void Uc8279X4Driver::runGrayscalePrecondition(EpdBus& bus) {
   bus.data(static_cast<uint8_t>(yEnd >> 8));
   bus.data(static_cast<uint8_t>(yEnd & 0xFF));
   bus.data(0x01);
-
   bus.cmd(CMD_PANEL_SETTING);
   bus.data(_cfg.psr0);  // REG=1: run the external settle tables
   bus.data(psr1());
@@ -997,8 +1140,21 @@ void Uc8279X4Driver::runGrayscalePrecondition(EpdBus& bus) {
   bus.data(_cfg.tssetFast);  // 0x5A
   for (const auto& l : kXtfPreBwMid) {
     bus.cmd(l[0]);
-    bus.data(&l[1], PREBW_LUT_LEN);
+    // The VCOM row drives nothing.
+    const auto& row = holdWhite && l[0] == 0x21 ? kXtfPreBwMid[0] : l;
+    bus.data(&row[1], PREBW_LUT_LEN);
   }
+}
+
+// Stock's UC8279_aa_prebw_mid pre-conditioning pass (byte-exact order from
+// Factory.bin FUN_4214d3a0): PTIN -> PTL(full window, +120 gate offset) ->
+// PSR(REG=1) -> PFS -> gate scan -> CDI 0xD7 -> CCSET -> TSSET(fast) -> upload
+// the 5 settle LUTs -> PON -> DRF -> PTOUT. Requires a valid previous page in
+// DTM1 and the new base in DTM2.
+void Uc8279X4Driver::runGrayscalePrecondition(EpdBus& bus) {
+  if (!_oldPlaneValid || !_grayRefreshedOnce) return;
+  bus.waitBusy(" 8279x4_gray_pre_ready");
+  loadBaseTransition(bus, /*holdWhite=*/false);
 
   powerOnIfNeeded(bus, " 8279x4_gray_pre_PON");
   bus.cmd(CMD_DISPLAY_REFRESH);

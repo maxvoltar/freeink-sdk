@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstring>
 #include <type_traits>
+#include <numeric>
 #include <vector>
 // Inspect private state without adding test-only methods to the SDK API.
 #define private public
@@ -612,7 +613,7 @@ static void testUc8179HeldGray() {
   freeink::EpdBus bus;
   d.begin(bus);
   if (!BoardConfig::isX4Pro()) {  // no user there, so no memory for it either
-    assert(!d._tones && !d.grayscaleCapabilities(GrayscaleMode::Held).supported());
+    assert(!d._held.ready() && !d.grayscaleCapabilities(GrayscaleMode::Held).supported());
     free(d._grayBase);
     return;
   }
@@ -685,7 +686,6 @@ static void testUc8179HeldGray() {
       assert(drives == pixelDrives(bus, held[x], 8));
     }
     free(overlay._grayBase);
-    free(overlay._tones);
   }
 
   // The same frame again leaves the panel alone.
@@ -791,8 +791,224 @@ static void testUc8179HeldGray() {
   d.deepSleep(bus);
   assert(d.grayChangePercent(fb.data(), fb.data()) == -1);
   free(d._grayBase);
-  free(d._tones);
   std::puts("UC8179 held gray pass drives only changed pixels");
+}
+
+// The same promises on the UC8279, whose rows are 7 bytes a group, run forward and
+// start at gate 120.
+static void testUc8279HeldGray() {
+  const auto drives = [](const freeink::EpdBus& bus, unsigned x, unsigned gate) {
+    Bytes plane[2], lut[4];
+    std::vector<std::vector<int8_t>> out;
+    const size_t at = gate * 100 + x / 8;
+    for (const auto& w : bus.writes) {
+      if (w.command == 0x10) plane[0] = w.bytes;
+      if (w.command == 0x13) plane[1] = w.bytes;
+      if (w.command >= 0x21 && w.command <= 0x24) lut[w.command - 0x21] = w.bytes;
+      if (w.command != 0x12) continue;
+      const auto bit = [&](const Bytes& p) { return (p[at] >> (7 - x % 8)) & 1; };
+      static constexpr unsigned table[4] = {3, 1, 2, 0};  // KK, KW, WK, WW
+      const Bytes& rows = lut[table[bit(plane[0]) * 2 + bit(plane[1])]];
+      std::vector<int8_t> frames;
+      for (size_t g = 0; g + 6 < rows.size(); g += 7)
+        for (unsigned repeat = 0; repeat < rows[g] * rows[g + 5]; ++repeat)
+          for (unsigned phase = 1; phase <= 4; ++phase) {
+            const unsigned level = rows[g + phase] >> 6;
+            frames.insert(frames.end(), rows[g + phase] & 0x3F, level == 1 ? 1 : level == 2 ? -1 : 0);
+          }
+      out.push_back(frames);
+    }
+    return out;
+  };
+  const auto net = [](const std::vector<int8_t>& frames) { return std::accumulate(frames.begin(), frames.end(), 0); };
+  const auto show = [](PanelDriver& d, freeink::EpdBus& bus, GrayscaleMode mode, const Bytes& p0, const Bytes& p1) {
+    Bytes base(p0.size());
+    for (size_t i = 0; i < base.size(); ++i) base[i] = p0[i] & p1[i];
+    d.beginGrayscale(bus, base.data(), mode, RefreshMode::Fast, false);
+    d.copyGrayscaleLsb(bus, p0.data());
+    d.copyGrayscaleMsb(bus, p1.data());
+    d.displayGray(bus, base.data(), false, nullptr, true);
+  };
+  const auto refreshes = [](const freeink::EpdBus& bus) {
+    return std::count_if(bus.writes.begin(), bus.writes.end(), [](const auto& w) { return w.command == 0x12; });
+  };
+  Uc8279X4Driver d;
+  freeink::EpdBus bus;
+  d.begin(bus);
+  if (!BoardConfig::isX4Pro()) {
+    assert(!d.grayscaleCapabilities(GrayscaleMode::Held).supported());
+    free(d._grayBase);
+    return;
+  }
+  assert(d.grayscaleCapabilities(GrayscaleMode::Held).supported());
+  // Row 8 holds the 16 (old, new) tone pairs: 0 black, 1 light, 2 dark, 3 white.
+  Bytes a0(48000, 0xFF), a1 = a0, b0 = a0, b1 = a0;
+  const auto set = [](Bytes& p, unsigned x, bool on) {
+    if (!on) p[800 + x / 8] &= static_cast<uint8_t>(~(0x80 >> (x % 8)));
+  };
+  for (unsigned x = 0; x < 16; ++x) {
+    set(a0, x, x / 4 & 2);
+    set(a1, x, x / 4 & 1);
+    set(b0, x, x & 2);
+    set(b1, x, x & 1);
+  }
+  assert(d.grayChangePercent(a0.data(), a1.data()) == -1);  // nothing shown yet
+  show(d, bus, GrayscaleMode::Direct, a0, a1);
+  d.requestResync(1);  // as the facade ends a Direct pass
+  assert(d.grayChangePercent(a0.data(), a1.data()) == 0 && d.grayChangePercent(b0.data(), b1.data()) == 1);
+
+  bus.clear();
+  show(d, bus, GrayscaleMode::Held, b0, b1);
+  const bool qy = BoardConfig::ACTIVE.displayControllerVariant == 0x02 || BoardConfig::ACTIVE.displayControllerVariant == 0x03;
+  const int grayLift = qy ? -2 : -3;
+  for (unsigned x = 0; x < 16; ++x) {
+    const unsigned from = x / 4, to = x % 4;
+    const auto passes = drives(bus, x, 128);
+    assert(passes.size() == 2);
+    if (from == to) {
+      for (const auto& pass : passes) for (int8_t f : pass) assert(f == 0);
+      continue;
+    }
+    assert(net(passes[0]) == (to == 3 ? -25 : from == 3 ? 25 : 4));
+    assert(net(passes[1]) == (to == 3 ? -1 : to == 0 ? 1 : grayLift));
+  }
+  // Untouched paper and the gates around the visible panel are not driven.
+  for (unsigned gate : {0u, 119u, 600u - 1})
+    for (const auto& pass : drives(bus, 700, gate)) for (int8_t f : pass) assert(f == 0);
+  for (const auto& w : bus.writes)
+    if (w.command == 0x10 || w.command == 0x13) assert(w.bytes.size() == 60000);
+  // The planes end on the B/W base, every gray as black, white around it.
+  for (uint8_t plane : {0x10, 0x13}) {
+    const auto& last = lastPlane(bus, plane);
+    assert(last[12800] == (b0[800] & b1[800]) && last[0] == 0xFF && last.back() == 0xFF);
+  }
+  // After an image with its own voltages the panel's come back (variants 0x41 and
+  // 0x42 have no such image); the settings latch between power-on and each refresh.
+  const bool ownVoltages = BoardConfig::ACTIVE.displayControllerVariant < 0x41 || BoardConfig::ACTIVE.displayControllerVariant > 0x42;
+  uint8_t before = 0;
+  bool resolution = false;
+  for (const auto& w : bus.writes) {
+    resolution |= w.command == 0x61;
+    if (w.command == 0x12) assert(before == 0x00 && resolution == ownVoltages);
+    before = w.command;
+  }
+  assert(!d._imageVoltages);
+
+  // The same doses as the overlay path, for pixels that start white.
+  {
+    Uc8279X4Driver overlay;
+    freeink::EpdBus ob;
+    overlay.begin(ob);
+    Bytes white(48000, 0xFF), lsb(48000, 0), msb(48000, 0), bw = white;
+    overlay.display(ob, white.data(), nullptr, RefreshMode::Full, false);
+    overlay._grayRefreshedOnce = true;
+    bw[800] = 0x1F;  // x 0 dark, x 1 light, x 2 black
+    lsb[800] = 0x80;
+    msb[800] = 0xC0;
+    overlay.beginGrayscale(ob, bw.data(), GrayscaleMode::Overlay, RefreshMode::Fast, false);
+    overlay.copyGrayscaleLsb(ob, lsb.data());
+    overlay.copyGrayscaleMsb(ob, msb.data());
+    overlay.displayGray(ob, msb.data(), false, nullptr, false);
+    const unsigned held[3] = {3 * 4 + 2, 3 * 4 + 1, 3 * 4 + 0};
+    for (unsigned x = 0; x < 3; ++x) {
+      auto passes = drives(ob, x, 128);
+      passes.erase(passes.begin());  // the clean first frame
+      assert(passes == drives(bus, held[x], 128));
+    }
+    free(overlay._grayBase);
+  }
+
+  // The same frame again leaves the panel alone; a change without a gray takes one
+  // pass, and without an image before it no reset.
+  bus.clear();
+  show(d, bus, GrayscaleMode::Held, b0, b1);
+  assert(refreshes(bus) == 0);
+  auto c0 = b0, c1 = b1;
+  c0[2000] = c1[2000] = 0;
+  show(d, bus, GrayscaleMode::Held, c0, c1);
+  assert(refreshes(bus) == 1 && net(drives(bus, 0, 140)[0]) == 25);
+  for (const auto& w : bus.writes) assert(w.command != 0x61);
+
+  // A black and white frame is known once it is done.
+  auto fb = frame(7);
+  d.display(bus, fb.data(), nullptr, RefreshMode::Fast, false);
+  assert(d.grayChangePercent(fb.data(), fb.data()) == 0);
+  d.requestResync(1);
+  assert(d.grayChangePercent(fb.data(), fb.data()) == -1);
+  d.display(bus, fb.data(), nullptr, RefreshMode::Half, false);
+  assert(d.grayChangePercent(fb.data(), fb.data()) == 0);
+
+  // A menu over a book page, and back: what stays is held, soft edge included,
+  // without a clean page on any variant, and also when the periodic one is due.
+  d.setReaderRefresh(true);
+  Bytes page(48000, 0xFF), lo(48000, 0), hi(48000, 0);
+  page[800] = 0x0F;
+  lo[801] = hi[801] = 0x80;  // one gray pixel, white in the B/W page
+  const auto showPage = [&] {
+    d.beginGrayscale(bus, page.data(), GrayscaleMode::Overlay, RefreshMode::Fast, false);
+    d.writeGrayscalePlaneStrip(bus, GrayPlane::Lsb, lo.data(), 0, 480);
+    d.writeGrayscalePlaneStrip(bus, GrayPlane::Msb, hi.data(), 0, 480);
+    bus.clear();
+    d.displayGray(bus, page.data(), false, nullptr, false);
+    auto planes = std::make_pair(lastPlane(bus, 0x10), lastPlane(bus, 0x13));
+    d.displayFinish(bus, page.data());
+    d.cleanupGrayscaleBuffers(bus, page.data());
+    return planes;
+  };
+  showPage();
+  auto menu = page;
+  menu[801] = 0x7F;
+  assert(d.grayChangePercent(menu.data(), menu.data()) == 0);
+  menu[4000] = 0;
+  for (unsigned n = 0; n < 5; ++n) {
+    bus.clear();
+    show(d, bus, GrayscaleMode::Held, menu, menu);
+    assert(refreshes(bus) == 1 && net(drives(bus, 0, 160)[0]) == 25);
+    assert(net(drives(bus, 0, 128)[0]) == 0 && net(drives(bus, 8, 128)[0]) == 0);
+    const auto [low, high] = showPage();
+    assert(low[12800] == 0 && high[12800] == 0xFF);  // code 10 = hold
+    assert(low[12801] == 0 && high[12801] == 0xFF);
+    assert(low[16000] == 0xFF && high[16000] == 0xFF);
+  }
+  // The first page after a screen of its own is not over a page: ZHX 0x68 cleans it.
+  d.setReaderRefresh(false);
+  d.display(bus, fb.data(), nullptr, RefreshMode::Half, false);
+  show(d, bus, GrayscaleMode::Held, menu, menu);
+  assert(d._textAa.softHeld() && !d._textAa.overPage());
+  d.setReaderRefresh(true);
+  showPage();
+  show(d, bus, GrayscaleMode::Held, menu, menu);
+  assert(d._textAa.overPage());
+  d.deepSleep(bus);
+  assert(d.grayChangePercent(fb.data(), fb.data()) == -1);
+  free(d._grayBase);
+  std::puts("UC8279 held gray pass drives only changed pixels");
+}
+
+// Planes that never came, or a pass given up half way, draw nothing and leave the
+// next frame alone.
+template <class Driver>
+static void testAbandonedHeldGray() {
+  if (!BoardConfig::isX4Pro()) return;
+  Driver d;
+  freeink::EpdBus bus;
+  d.begin(bus);
+  auto fb = frame(7), next = frame(9);
+  d.display(bus, fb.data(), nullptr, RefreshMode::Full, false);
+  const auto refreshes = [&] {
+    return std::count_if(bus.writes.begin(), bus.writes.end(), [](const auto& w) { return w.command == 0x12; });
+  };
+  bus.clear();
+  d.beginGrayscale(bus, next.data(), GrayscaleMode::Held, RefreshMode::Fast, false);
+  d.copyGrayscaleLsb(bus, next.data());
+  d.displayGray(bus, next.data(), false, nullptr, true);
+  assert(refreshes() == 0 && !d._held.active());
+  d.beginGrayscale(bus, next.data(), GrayscaleMode::Held, RefreshMode::Fast, false);
+  d.requestResync(1);
+  assert(!d._held.active());
+  d.display(bus, next.data(), nullptr, RefreshMode::Half, false);
+  assert(refreshes() == 1 && d.grayChangePercent(next.data(), next.data()) == 0);
+  free(d._grayBase);
 }
 
 template <class Driver>
@@ -2184,7 +2400,12 @@ static void testTextAaAllocationFailure() {
   d.setReaderRefresh(true);
   assert(!d._textAa.ready());
   assert(d.grayscaleCapabilities().base == GrayscaleBase::Separate);
-  if constexpr (!std::is_same_v<Driver, Ssd1677Driver>) free(d._grayBase);
+  if constexpr (!std::is_same_v<Driver, Ssd1677Driver>) {
+    assert(!d.grayscaleCapabilities(GrayscaleMode::Held).supported());
+    const Bytes white(48000, 0xFF);
+    assert(d.grayChangePercent(white.data(), white.data()) == -1);
+    free(d._grayBase);
+  }
 }
 
 // A 16-level image reaches only a driver that takes one, and not while inverted.
@@ -2401,6 +2622,7 @@ int main(int argc, char** argv) {
     testUc8179ClearsRecentInk();
     testUc8179DeferredTextRestore();
     testUc8179HeldGray();
+      testAbandonedHeldGray<Uc8179Driver>();
     testStockTextPolicy<Uc8179Driver>();
     for (uint8_t id : {0x02, 0x68}) {
       BoardConfig::ACTIVE.displayControllerVariant = id;
@@ -2416,6 +2638,8 @@ int main(int argc, char** argv) {
     for (uint8_t variant : {0x02, 0x03, 0x67, 0x68, 0x69, 0x41, 0x42}) {
       BoardConfig::ACTIVE.displayControllerVariant = variant;
       testOnePassText<Uc8279X4Driver>();
+      testUc8279HeldGray();
+      testAbandonedHeldGray<Uc8279X4Driver>();
     }
   }
   BoardConfig::ACTIVE.board = BoardConfig::Board::XteinkX4Pro;
