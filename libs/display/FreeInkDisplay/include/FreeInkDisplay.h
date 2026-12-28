@@ -121,11 +121,13 @@ class FreeInkDisplay {
   // The next fast 16-level image does not reinforce pixels that stay black
   // (see PanelDriver::holdInkNextFrame). No refresh of its own.
   void holdInkNextFrame();
-  // The next fast 16-level image is for a key press: quick rather than complete.
-  // Some gray edge pixels may keep their old tone until a later frame, so show
-  // the same image again when input pauses; that costs nothing if none did.
-  // False when the panel has no quicker frame, and nothing has to follow.
+  // The next fast 16-level image answers a tap: quick rather than complete.
+  // Some gray edge pixels may keep their old tone until a later frame. False
+  // when the panel has no quicker frame.
   bool quickNextFrame();
+  // The last frame was a quick one that left such pixels: show the same image
+  // again, without quickNextFrame(), when input pauses.
+  bool slowPixelsLeft() const;
   // Calibration hooks: three numbers per level (0 = white .. 15 = darkest),
   // 16 rows, whose meaning is the panel driver's. setGray16Levels(nullptr)
   // returns to the built-in levels; getGray16Levels() reads the ones in use,

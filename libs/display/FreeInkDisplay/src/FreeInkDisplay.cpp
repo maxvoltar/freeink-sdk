@@ -1114,6 +1114,8 @@ bool FreeInkDisplay::quickNextFrame() {
   return _driver && _driver->supportsGray16Image() && _driver->quickNextFrame();
 }
 
+bool FreeInkDisplay::slowPixelsLeft() const { return _driver && _driver->slowPixelsLeft(); }
+
 bool FreeInkDisplay::setGray16Levels(const uint8_t (*paths)[3]) {
   if (!_driver || !_driver->supportsGray16Image()) return false;
   cancelGrayscalePass();

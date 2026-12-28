@@ -191,8 +191,10 @@ are known, newly inked pixels start from white and pixels turning white
 receive the clearing frames for their recorded level. `holdInkNextFrame()` leaves the
 top-up for pixels that stay black out of the next fast gray image, for the frames of a
 menu over a page (not for an inverted image). `quickNextFrame()` makes the next fast
-gray image a quick one for a key press: the few pixels that need the table's second
-stage keep their old tone until the next ordinary frame, which halves the phases. A clean request after
+gray image a quick one, for a key press or a menu: the few pixels that need the table's second
+stage keep their old tone until the next ordinary frame, which about halves the phases.
+`slowPixelsLeft()` says whether it left any. With more than 1/64 of the panel waiting the
+frame is an ordinary one. The two calls combine. A clean request after
 a DU approximation also uses those recorded clearing frames. Measured on the
 Metalio E-Ink4-Plus against a ghost-free photo of the same screen, a redraw from white
 after the clear cycle left a splash's large black areas about 2.5% lighter than its white

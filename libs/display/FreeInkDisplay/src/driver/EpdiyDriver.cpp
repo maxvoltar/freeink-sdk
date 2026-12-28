@@ -69,7 +69,8 @@ RefreshMode g_baseMode = RefreshMode::Fast;
 // succession (typing, list scrolling) skip the ~85 ms power-up. EPDiy advises
 // against holding VCOM on the glass, so the hold is kept short.
 constexpr uint64_t kPowerHoldUs = 1000 * 1000;
-// After a quick frame (quickNextFrame): the pauses inside a word are longer.
+// After a quick frame (quickNextFrame): the pauses inside a word are longer, and
+// the frame that completes it comes 2 s later.
 constexpr uint64_t kTypingPowerHoldUs = 3000 * 1000;
 bool g_powered = false;
 esp_timer_handle_t g_powerOffTimer = nullptr;
@@ -104,6 +105,10 @@ void buildExpandTable() {
   }
 }
 
+// True while the front buffer holds a quick frame that left pixels at their old
+// tone (deferSlowPixels). Every new frame starts by clearing it.
+bool g_slowPixelsLeft = false;
+
 // Returns how many 8-pixel groups differ from the frame EPDiy last drew. The
 // front buffer still holds that frame until it is overwritten here.
 uint32_t expandFrame(const uint8_t* fb, bool inverted = false) {
@@ -111,6 +116,7 @@ uint32_t expandFrame(const uint8_t* fb, bool inverted = false) {
   auto* front = reinterpret_cast<uint32_t*>(epd_hl_get_framebuffer(&g_hl));
   const uint32_t total = geom.bufferSize;
   uint32_t changed = 0;
+  g_slowPixelsLeft = false;
   for (uint32_t i = 0; i < total; ++i) {
     const uint32_t next = g_expand[fb[i] ^ (inverted ? 0xFF : 0)];
     changed += front[i] != next;
@@ -271,12 +277,14 @@ bool deferSlowPixels() {
       if ((from == 15 || to == 15 || to == 0) && last[to][from] > firstStage) firstStage = last[to][from];
     }
   }
-  // Tune here: a 256th of the panel. A key press has a few hundred such pixels.
-  constexpr uint32_t kMaxDeferredDivisor = 256;
+  // Tune here: a 64th of the panel. A key press has a few hundred such pixels,
+  // the reading menu over a page about 5000 of the 13000 this allows.
+  constexpr uint32_t kMaxDeferredDivisor = 64;
   uint8_t* const front = g_hl.front_fb;
   const uint8_t* const back = g_hl.back_fb;
   const uint32_t bytes = static_cast<uint32_t>(epd_width()) * epd_height() / 2;
   const uint32_t limit = bytes * 2 / kMaxDeferredDivisor;
+  uint32_t slow = 0;
   const auto eachSlow = [&](const auto& visit) {
     for (uint32_t i = 0; i < bytes; i += 4) {
       uint32_t a, b;
@@ -288,9 +296,9 @@ bool deferSlowPixels() {
         if (last[to & 0x0F][from & 0x0F] > firstStage) visit(k, 0x0F);
         if (last[to >> 4][from >> 4] > firstStage) visit(k, 0xF0);
       }
+      if (slow > limit) return;
     }
   };
-  uint32_t slow = 0;
   eachSlow([&](uint32_t, uint8_t) { ++slow; });
   if (slow > limit) return false;
   if (slow > 0) {
@@ -298,6 +306,7 @@ bool deferSlowPixels() {
       front[k] = static_cast<uint8_t>((front[k] & ~mask) | (back[k] & mask));
     });
   }
+  g_slowPixelsLeft = slow > 0;
   return true;
 }
 
@@ -317,6 +326,7 @@ uint32_t mapGray16Image(const uint8_t* levels, bool& approx, bool inverted = fal
   const uint32_t total = epdiyDriver().geometry().bufferSize * 4;
   uint32_t changed = 0;
   approx = false;
+  g_slowPixelsLeft = false;
   if (g_tuned) {
     // Level 15 - ink with the nibbles swapped is ~byte with the nibbles
     // swapped, four bytes at a time (upstream's bulk path).
@@ -359,7 +369,8 @@ enum class Draw : uint8_t {
   Gc16Clean,    // every pixel to white with the full table, then every pixel from white
   Tuned,        // calibration table: changed pixels cleared to white, then driven to their level
   TunedQuick,   // the same, without the pixels that need its second stage (deferSlowPixels)
-  TunedHold,    // the same, without the top-up for pixels that stay black
+  TunedHold,    // as Tuned, without the top-up for pixels that stay black
+  TunedQuickHold,  // both: a menu over a book page
   TunedClean,   // one black/white clear cycle, then every pixel from white with the calibration table
   TunedCleanFromFront,  // one black/white clear cycle, then every pixel from white, except that a pixel
                         // turning white is cleared from its recorded level
@@ -465,9 +476,8 @@ bool planGray16(const bool fast, const uint32_t changed, const bool inverted, Dr
   // Inverted, black is the background, which keeps its top-up.
   if (how == Draw::Tuned && holdInk && !inverted) how = Draw::TunedHold;
 #ifdef MY_WAVEFORM_HAS_TUNED
-  // Before held ink: a screen that takes key presses covers the page itself.
   if ((how == Draw::Tuned || how == Draw::TunedHold) && quick && my_waveform_tuned() && deferSlowPixels()) {
-    how = Draw::TunedQuick;
+    how = how == Draw::TunedHold ? Draw::TunedQuickHold : Draw::TunedQuick;
   }
 #endif
   return true;
@@ -479,6 +489,7 @@ void waitPass();
 
 bool drawFront(Draw how, const bool grayApprox = false) {
   const bool clean = how == Draw::Gc16Clean || how == Draw::TunedClean || how == Draw::TunedCleanFromFront;
+  const bool quick = how == Draw::TunedQuick || how == Draw::TunedQuickHold;
   if (g_powerLock) xSemaphoreTake(g_powerLock, portMAX_DELAY);
   const int64_t startUs = esp_timer_get_time();
   if (g_powerOffTimer) esp_timer_stop(g_powerOffTimer);
@@ -506,11 +517,12 @@ bool drawFront(Draw how, const bool grayApprox = false) {
                                      ? shortDu
                                      : how == Draw::Gc16Reinforced && fast ? fast : &MY_WAVEFORM;
 #ifdef MY_WAVEFORM_HAS_TUNED
-  if ((how == Draw::Tuned || how == Draw::TunedQuick || how == Draw::TunedHold || how == Draw::TunedClean || how == Draw::TunedCleanFromFront) &&
+  const bool held = how == Draw::TunedHold || how == Draw::TunedQuickHold;
+  if ((how == Draw::Tuned || quick || held || how == Draw::TunedClean || how == Draw::TunedCleanFromFront) &&
       my_waveform_tuned())
     waveform = my_waveform_tuned();
   HeldInk heldInk;
-  if (how == Draw::TunedHold && my_waveform_tuned()) beginHeldInk(heldInk);
+  if (held && my_waveform_tuned()) beginHeldInk(heldInk);
 #endif
   epd_hl_waveform(&g_hl, waveform);
   // Drive every pixel to white with the full GC16 table, keeping the frame.
@@ -532,6 +544,7 @@ bool drawFront(Draw how, const bool grayApprox = false) {
       case Draw::Tuned:
       case Draw::TunedQuick:
       case Draw::TunedHold:
+      case Draw::TunedQuickHold:
         return epd_hl_update_screen_full(&g_hl, MODE_GC16, temperature);
       case Draw::TunedClean: {
         // The frame from before the boot (the sleep cover) showed through a
@@ -615,10 +628,10 @@ bool drawFront(Draw how, const bool grayApprox = false) {
   // owes the clean pass.
   if (err == EPD_DRAW_FAILED_ALLOC && clean) g_firstFrameAllPixels = true;
   // The rails drop some time after the last frame (see kPowerHoldUs).
-  const uint64_t holdUs = how == Draw::TunedQuick ? kTypingPowerHoldUs : kPowerHoldUs;
+  const uint64_t holdUs = quick ? kTypingPowerHoldUs : kPowerHoldUs;
   if (!g_powerOffTimer || esp_timer_start_once(g_powerOffTimer, holdUs) != ESP_OK) powerOffLocked();
   static const char* const kDrawNames[] = {"GC16 reinforced", "GC16 all", "GC16 clean", "tuned", "tuned quick",
-                                           "tuned hold", "tuned clean", "tuned clean from front", "DU", "GC16 area"};
+                                           "tuned hold", "tuned quick hold", "tuned clean", "tuned clean from front", "DU", "GC16 area"};
   const int64_t endUs = esp_timer_get_time();
   const char* waveName = how == Draw::Du ? "short" : how == Draw::Gc16Reinforced && fast ? "trimmed" : "full";
   LOG_INF(TAG, "%s frame: %lld ms (power on %lld, waveform %lld) waveform=%s skipped=%d+%d result=0x%x",
@@ -977,6 +990,8 @@ bool EpdiyDriver::quickNextFrame() {
   g_quickOnce = g_tuned;
   return g_tuned;
 }
+
+bool EpdiyDriver::slowPixelsLeft() const { return g_slowPixelsLeft; }
 
 bool EpdiyDriver::displayGray16Image(EpdBus& bus, const uint8_t* levels, bool turnOff, bool fast, bool inverted) {
   (void)bus;

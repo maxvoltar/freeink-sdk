@@ -9,8 +9,8 @@ source=(root/'src/driver/EpdiyDriver.cpp').read_text()
 # mapping, the shared planners, drawFront and the deferred-pass machinery.
 ns=source[source.index('constexpr uint8_t kInkLevel'):source.index('}  // namespace')]
 # The test panel is 128 pixels: let four of them wait in a quick frame.
-assert 'kMaxDeferredDivisor = 256;' in ns
-ns=ns.replace('kMaxDeferredDivisor = 256;','kMaxDeferredDivisor = 32;')
+assert 'kMaxDeferredDivisor = 64;' in ns
+ns=ns.replace('kMaxDeferredDivisor = 64;','kMaxDeferredDivisor = 32;')
 a=source.index('void EpdiyDriver::display(')
 b=source.index('void EpdiyDriver::copyGrayscaleLsb(',a)
 g=source.index('void EpdiyDriver::holdInkNextFrame(')
@@ -45,7 +45,7 @@ static EpdWaveform MY_WAVEFORM,fastWave,shortDWave,tunedWave{tunedModes};
 static std::string calls;
 static const EpdWaveform* selected;
 static int lastMode;  // MODE_GC16 / MODE_DU of the last panel call
-static bool g_started=true,g_basePending,g_resyncPending,g_firstFrameAllPixels,g_glassFromBeforeBoot,g_glassMatchesFront=true,g_grayApprox;
+static bool g_started=true,g_basePending,g_resyncPending,g_firstFrameAllPixels,g_glassFromBeforeBoot,g_glassMatchesFront=true,g_grayApprox,g_slowPixelsLeft;
 static unsigned changed;
 static uint32_t expandFrame(const uint8_t*) {return changed;}
 enum EpdDrawError {EPD_DRAW_SUCCESS=0, EPD_DRAW_EMPTY_LINE_QUEUE=1, FAILED=2, EPD_DRAW_FAILED_ALLOC=0x10};
@@ -135,7 +135,7 @@ struct EpdiyDriver {
  void displayFinish(EpdBus&,const uint8_t*);
  bool displayGray16Image(EpdBus&,const uint8_t*,bool,bool,bool=false);
  void holdInkNextFrame();
- bool quickNextFrame();
+ bool quickNextFrame();bool slowPixelsLeft() const;
  bool displayGray16ImageStart(EpdBus&,const uint8_t*,bool,bool,bool*);
 };
 static EpdiyDriver& epdiyDriver(){static EpdiyDriver d;return d;}
@@ -301,11 +301,30 @@ int main() {
  completeQueuedPass();
  // Only 5>7 waits; its old gray is what the front buffer records.
  assert(frontFb[0]==0xA0 && frontFb[1]==0xDF && frontFb[2]==0xF0);
+ assert(driver.slowPixelsLeft());
  memcpy(backFb,frontFb,sizeof(backFb));g_glassMatchesFront=true;
  // The same image as an ordinary frame brings it along, and only then is it free.
  assert(driver.displayGray16ImageStart(bus,pressed,true,true,&consumed) && g_queuedDraw==Draw::Tuned && frontFb[0]==0x80);
+ assert(!driver.slowPixelsLeft());
  completeQueuedPass();waitPass();memcpy(backFb,frontFb,sizeof(backFb));g_glassMatchesFront=true;
  assert(!driver.displayGray16ImageStart(bus,pressed,true,true,&consumed) && consumed);
+ // A menu over a page: quick and held together. Black gets no top-up, the slow
+ // pixel waits, and the held frame that follows draws only that pixel.
+ pressed[0]=0xF3;  // 7>3, slow
+ pressed[4]=0xF0;
+ memcpy(before,tunedSteps,sizeof(before));for(int f=0;f<4;++f)tunedSteps[f*64]|=0x40;
+ assert(driver.quickNextFrame());driver.holdInkNextFrame();
+ assert(driver.displayGray16Image(bus,pressed,true,true) && !(drawnSteps[0]&0xC0) && (tunedSteps[0]&0x40));
+ assert(frontFb[0]==0x80 && frontFb[4]==0xF0 && driver.slowPixelsLeft());
+ memcpy(tunedSteps,before,sizeof(before));memcpy(backFb,frontFb,sizeof(backFb));g_glassMatchesFront=true;
+ driver.holdInkNextFrame();
+ assert(driver.displayGray16ImageStart(bus,pressed,true,true,&consumed) && g_queuedDraw==Draw::TunedHold);
+ assert(frontFb[0]==0xC0 && !driver.slowPixelsLeft());
+ completeQueuedPass();waitPass();memcpy(backFb,frontFb,sizeof(backFb));g_glassMatchesFront=true;
+ // A quick frame with nothing slow leaves nothing behind.
+ pressed[5]=0xF0;assert(driver.quickNextFrame());
+ assert(driver.displayGray16ImageStart(bus,pressed,true,true,&consumed) && !driver.slowPixelsLeft());
+ completeQueuedPass();waitPass();memcpy(backFb,frontFb,sizeof(backFb));g_glassMatchesFront=true;
  // More than a sliver would wait: an ordinary frame, with nothing left out.
  for(int i=20;i<24;++i)pressed[i]=0x55;
  memset(backFb+20,0xCC,4);
