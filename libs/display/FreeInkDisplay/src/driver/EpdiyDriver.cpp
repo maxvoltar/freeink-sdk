@@ -69,6 +69,8 @@ RefreshMode g_baseMode = RefreshMode::Fast;
 // succession (typing, list scrolling) skip the ~85 ms power-up. EPDiy advises
 // against holding VCOM on the glass, so the hold is kept short.
 constexpr uint64_t kPowerHoldUs = 1000 * 1000;
+// After a quick frame (quickNextFrame): the pauses inside a word are longer.
+constexpr uint64_t kTypingPowerHoldUs = 3000 * 1000;
 bool g_powered = false;
 esp_timer_handle_t g_powerOffTimer = nullptr;
 SemaphoreHandle_t g_powerLock = nullptr;
@@ -245,6 +247,60 @@ void beginHeldInk(HeldInk& held) {
   held.active = true;
 }
 
+// Quick frames. The table draws a pixel that starts or ends white, or ends
+// black, inside its clearing stage; only a change to a gray from another gray,
+// or from black to some grays, needs the second stage, which doubles the frame.
+// A quick frame leaves those few pixels (soft edges) at the tone they have: EPDiy then drops the second
+// stage, and every pixel it does draw gets its usual pushes. The front buffer
+// keeps the gray that is on the glass, so the next ordinary frame draws them.
+// Returns false, with nothing changed, when more than a sliver would wait.
+bool deferSlowPixels() {
+  const EpdWaveformPhases* table = my_waveform_tuned()->mode_data[0]->range_data[0];
+  // The last phase that drives each [to][from] pair, -1 = none.
+  int8_t last[16][16];
+  int firstStage = -1;
+  for (int to = 0; to < 16; ++to) {
+    for (int from = 0; from < 16; ++from) {
+      last[to][from] = -1;
+      for (int f = table->phases - 1; f >= 0; --f) {
+        if ((table->luts[f * 64 + to * 4 + from / 4] >> (6 - 2 * (from % 4))) & 3) {
+          last[to][from] = static_cast<int8_t>(f);
+          break;
+        }
+      }
+      if ((from == 15 || to == 15 || to == 0) && last[to][from] > firstStage) firstStage = last[to][from];
+    }
+  }
+  // Tune here: a 256th of the panel. A key press has a few hundred such pixels.
+  constexpr uint32_t kMaxDeferredDivisor = 256;
+  uint8_t* const front = g_hl.front_fb;
+  const uint8_t* const back = g_hl.back_fb;
+  const uint32_t bytes = static_cast<uint32_t>(epd_width()) * epd_height() / 2;
+  const uint32_t limit = bytes * 2 / kMaxDeferredDivisor;
+  const auto eachSlow = [&](const auto& visit) {
+    for (uint32_t i = 0; i < bytes; i += 4) {
+      uint32_t a, b;
+      memcpy(&a, front + i, 4);
+      memcpy(&b, back + i, 4);
+      if (a == b) continue;
+      for (uint32_t k = i; k < i + 4; ++k) {
+        const uint8_t to = front[k], from = back[k];
+        if (last[to & 0x0F][from & 0x0F] > firstStage) visit(k, 0x0F);
+        if (last[to >> 4][from >> 4] > firstStage) visit(k, 0xF0);
+      }
+    }
+  };
+  uint32_t slow = 0;
+  eachSlow([&](uint32_t, uint8_t) { ++slow; });
+  if (slow > limit) return false;
+  if (slow > 0) {
+    eachSlow([&](const uint32_t k, const uint8_t mask) {
+      front[k] = static_cast<uint8_t>((front[k] & ~mask) | (back[k] & mask));
+    });
+  }
+  return true;
+}
+
 void endHeldInk(const HeldInk& held) {
   if (!held.active) return;
   const EpdWaveformPhases* table = my_waveform_tuned()->mode_data[0]->range_data[0];
@@ -302,6 +358,7 @@ enum class Draw : uint8_t {
   Gc16All,      // every pixel, unchanged ones included: each is driven through black and back
   Gc16Clean,    // every pixel to white with the full table, then every pixel from white
   Tuned,        // calibration table: changed pixels cleared to white, then driven to their level
+  TunedQuick,   // the same, without the pixels that need its second stage (deferSlowPixels)
   TunedHold,    // the same, without the top-up for pixels that stay black
   TunedClean,   // one black/white clear cycle, then every pixel from white with the calibration table
   TunedCleanFromFront,  // one black/white clear cycle, then every pixel from white, except that a pixel
@@ -326,6 +383,8 @@ bool planArea(Draw& how) {
 
 // Set by holdInkNextFrame(), for the next 16-level image only.
 bool g_holdInkOnce = false;
+// Set by quickNextFrame(), for the next 16-level image only.
+bool g_quickOnce = false;
 
 // Every pixel of g_area from what the glass shows, as epd_hl_update_screen_full() does for the
 // whole panel: a pixel that stays the same still gets the table's clearing pulses.
@@ -378,6 +437,8 @@ bool planDraw(const RefreshMode mode, const uint32_t changed, const uint32_t tot
 bool planGray16(const bool fast, const uint32_t changed, const bool inverted, Draw& how) {
   const bool holdInk = g_holdInkOnce;
   g_holdInkOnce = false;
+  const bool quick = g_quickOnce;
+  g_quickOnce = false;
   if (planArea(how)) return true;
   // With the calibration table a clean (not fast) image is drawn from a
   // cleared screen, so its levels are the table's own.
@@ -403,6 +464,12 @@ bool planGray16(const bool fast, const uint32_t changed, const bool inverted, Dr
   }
   // Inverted, black is the background, which keeps its top-up.
   if (how == Draw::Tuned && holdInk && !inverted) how = Draw::TunedHold;
+#ifdef MY_WAVEFORM_HAS_TUNED
+  // Before held ink: a screen that takes key presses covers the page itself.
+  if ((how == Draw::Tuned || how == Draw::TunedHold) && quick && my_waveform_tuned() && deferSlowPixels()) {
+    how = Draw::TunedQuick;
+  }
+#endif
   return true;
 }
 
@@ -439,7 +506,7 @@ bool drawFront(Draw how, const bool grayApprox = false) {
                                      ? shortDu
                                      : how == Draw::Gc16Reinforced && fast ? fast : &MY_WAVEFORM;
 #ifdef MY_WAVEFORM_HAS_TUNED
-  if ((how == Draw::Tuned || how == Draw::TunedHold || how == Draw::TunedClean || how == Draw::TunedCleanFromFront) &&
+  if ((how == Draw::Tuned || how == Draw::TunedQuick || how == Draw::TunedHold || how == Draw::TunedClean || how == Draw::TunedCleanFromFront) &&
       my_waveform_tuned())
     waveform = my_waveform_tuned();
   HeldInk heldInk;
@@ -463,6 +530,7 @@ bool drawFront(Draw how, const bool grayApprox = false) {
   const auto run = [&]() -> enum EpdDrawError {
     switch (how) {
       case Draw::Tuned:
+      case Draw::TunedQuick:
       case Draw::TunedHold:
         return epd_hl_update_screen_full(&g_hl, MODE_GC16, temperature);
       case Draw::TunedClean: {
@@ -546,10 +614,11 @@ bool drawFront(Draw how, const bool grayApprox = false) {
   // No memory for the white pass: nothing was drawn, so the next frame still
   // owes the clean pass.
   if (err == EPD_DRAW_FAILED_ALLOC && clean) g_firstFrameAllPixels = true;
-  // The rails drop kPowerHoldUs after the last frame (see kPowerHoldUs).
-  if (!g_powerOffTimer || esp_timer_start_once(g_powerOffTimer, kPowerHoldUs) != ESP_OK) powerOffLocked();
-  static const char* const kDrawNames[] = {"GC16 reinforced", "GC16 all", "GC16 clean", "tuned", "tuned hold",
-                                           "tuned clean", "tuned clean from front", "DU", "GC16 area"};
+  // The rails drop some time after the last frame (see kPowerHoldUs).
+  const uint64_t holdUs = how == Draw::TunedQuick ? kTypingPowerHoldUs : kPowerHoldUs;
+  if (!g_powerOffTimer || esp_timer_start_once(g_powerOffTimer, holdUs) != ESP_OK) powerOffLocked();
+  static const char* const kDrawNames[] = {"GC16 reinforced", "GC16 all", "GC16 clean", "tuned", "tuned quick",
+                                           "tuned hold", "tuned clean", "tuned clean from front", "DU", "GC16 area"};
   const int64_t endUs = esp_timer_get_time();
   const char* waveName = how == Draw::Du ? "short" : how == Draw::Gc16Reinforced && fast ? "trimmed" : "full";
   LOG_INF(TAG, "%s frame: %lld ms (power on %lld, waveform %lld) waveform=%s skipped=%d+%d result=0x%x",
@@ -901,6 +970,12 @@ bool EpdiyDriver::getGray16Levels(uint8_t (*paths)[3]) const {
 void EpdiyDriver::holdInkNextFrame() {
   waitPass();
   g_holdInkOnce = true;
+}
+
+bool EpdiyDriver::quickNextFrame() {
+  waitPass();
+  g_quickOnce = g_tuned;
+  return g_tuned;
 }
 
 bool EpdiyDriver::displayGray16Image(EpdBus& bus, const uint8_t* levels, bool turnOff, bool fast, bool inverted) {

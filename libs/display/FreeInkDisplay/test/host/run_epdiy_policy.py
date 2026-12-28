@@ -8,6 +8,9 @@ source=(root/'src/driver/EpdiyDriver.cpp').read_text()
 # The namespace block from kInkLevel to its close: level tables, the gray16
 # mapping, the shared planners, drawFront and the deferred-pass machinery.
 ns=source[source.index('constexpr uint8_t kInkLevel'):source.index('}  // namespace')]
+# The test panel is 128 pixels: let four of them wait in a quick frame.
+assert 'kMaxDeferredDivisor = 256;' in ns
+ns=ns.replace('kMaxDeferredDivisor = 256;','kMaxDeferredDivisor = 32;')
 a=source.index('void EpdiyDriver::display(')
 b=source.index('void EpdiyDriver::copyGrayscaleLsb(',a)
 g=source.index('void EpdiyDriver::holdInkNextFrame(')
@@ -61,7 +64,7 @@ constexpr int ESP_OK=0;
 static int esp_timer_start_once(esp_timer_handle_t,uint64_t){return ESP_OK;}
 static bool g_powered=false;
 static void powerOffLocked(){if(g_powered)calls+='-';g_powered=false;}
-static constexpr uint64_t kPowerHoldUs=1000*1000;
+static constexpr uint64_t kPowerHoldUs=1000*1000,kTypingPowerHoldUs=3000*1000;
 typedef int TickType_t;
 static void epd_poweron(){calls+='+';}
 static bool powerGood=true;
@@ -132,6 +135,7 @@ struct EpdiyDriver {
  void displayFinish(EpdBus&,const uint8_t*);
  bool displayGray16Image(EpdBus&,const uint8_t*,bool,bool,bool=false);
  void holdInkNextFrame();
+ bool quickNextFrame();
  bool displayGray16ImageStart(EpdBus&,const uint8_t*,bool,bool,bool*);
 };
 static EpdiyDriver& epdiyDriver(){static EpdiyDriver d;return d;}
@@ -278,7 +282,43 @@ int main() {
  // Once only, and not for an inverted image.
  ink[41]=0x10;assert(driver.displayGray16Image(bus,ink,true,true) && drawnSteps[0]==0xE4);
  driver.holdInkNextFrame();assert(driver.displayGray16Image(bus,ink,true,true,true) && drawnSteps[0]==0xE4);
+ // Quick frames. A table that drives gray to another gray late (phase 20) and
+ // everything else early (phase 3): the late pixels keep the gray on the glass.
+ memset(tunedSteps,0,sizeof(tunedSteps));
+ const auto step=[&](int f,int to,int from,int drive){tunedSteps[f*64+to*4+from/4]|=drive<<(6-2*(from%4));};
+ for(int to=0;to<16;++to)for(int from=0;from<16;++from){
+  if(to==from)continue;
+  step(3,to,from,to>from?2:1);
+  if(from!=15&&to!=15&&to!=0)step(20,to,from,1);
+ }
+ uint8_t keys[64]={};keys[0]=0x35;keys[1]=0x30;
+ assert(driver.displayGray16Image(bus,keys,true,true) && frontFb[0]==0xAC && frontFb[1]==0xFC);
+ memcpy(backFb,frontFb,sizeof(backFb));
+ uint8_t pressed[64]={};pressed[0]=0xF7;pressed[1]=0x02;pressed[2]=0xF0;  // 3>15 5>7 3>0 0>2 0>15
+ taskCreateOk=1;g_passTask=0;g_passInFlight=false;
+ assert(driver.quickNextFrame());
+ assert(driver.displayGray16ImageStart(bus,pressed,true,true,&consumed) && g_queuedDraw==Draw::TunedQuick);
+ completeQueuedPass();
+ // Only 5>7 waits; its old gray is what the front buffer records.
+ assert(frontFb[0]==0xA0 && frontFb[1]==0xDF && frontFb[2]==0xF0);
+ memcpy(backFb,frontFb,sizeof(backFb));g_glassMatchesFront=true;
+ // The same image as an ordinary frame brings it along, and only then is it free.
+ assert(driver.displayGray16ImageStart(bus,pressed,true,true,&consumed) && g_queuedDraw==Draw::Tuned && frontFb[0]==0x80);
+ completeQueuedPass();waitPass();memcpy(backFb,frontFb,sizeof(backFb));g_glassMatchesFront=true;
+ assert(!driver.displayGray16ImageStart(bus,pressed,true,true,&consumed) && consumed);
+ // More than a sliver would wait: an ordinary frame, with nothing left out.
+ for(int i=20;i<24;++i)pressed[i]=0x55;
+ memset(backFb+20,0xCC,4);
+ assert(driver.quickNextFrame() && driver.displayGray16ImageStart(bus,pressed,true,true,&consumed));
+ assert(g_queuedDraw==Draw::Tuned && frontFb[20]==0xAA);
+ completeQueuedPass();waitPass();
+ // One shot, and not without the calibration table.
+ memcpy(backFb,frontFb,sizeof(backFb));pressed[3]=0xF0;
+ assert(driver.displayGray16ImageStart(bus,pressed,true,true,&consumed) && g_queuedDraw==Draw::Tuned);
+ completeQueuedPass();waitPass();
+ taskCreateOk=0;g_passTask=0;
  g_tuned=false;
+ assert(!driver.quickNextFrame());
  assert(driver.displayGray16Image(bus,readOnly,true,false,true) && frontFb[0]==(kInkLevel[13] | (kInkLevel[14]<<4)));
  puts("EPDiy refresh policy: DU small changes, deferred start/finish, gray16 snap convergence, thresholds and cleanup passed");
 }

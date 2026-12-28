@@ -118,12 +118,31 @@ public:
   // begin() and stage() keep it; beginWindow() changes it before its upload.
   const uint8_t *ink() const { return _storage + _size * 3; }
   void invalidate() {
-    _active = _onPanel = _history = _chargeValid = _paged = _pageValid = false;
+    _active = _onPanel = _history = _chargeValid = _paged = _pageValid = _softHeld = false;
     _window = {};
     _median = 0;
     _rows[0] = _rows[1] = 0;
     _failed = false;
   }
+  // Another kind of frame is on the glass, given as absolute planes plus `soft`:
+  // the soft edges of the last page that are still there. The next text page then
+  // holds what stays, as it does after a page.
+  void recordFrame(const uint8_t* plane0, const uint8_t* plane1, const uint8_t* soft) {
+    invalidate();
+    if (!ready() || _holdGray) return;
+    uint8_t* const ink = _storage + _size * 3;
+    uint8_t* const pageWhite = _storage + _size * 13;
+    uint8_t* const pageBlack = _storage + _size * 14;
+    for (uint32_t i = 0; i < _size; ++i) {
+      ink[i] = static_cast<uint8_t>(~(plane0[i] & plane1[i]));
+      pageBlack[i] = static_cast<uint8_t>(~(plane0[i] | plane1[i] | soft[i]));
+      // Neither white nor black = a page's gray; the frame's own grays are not.
+      pageWhite[i] = static_cast<uint8_t>(~(pageBlack[i] | soft[i]));
+    }
+    _history = _pageValid = _softHeld = true;
+  }
+  // The next page follows recordFrame(), not another page.
+  bool softHeld() const { return _softHeld; }
   void begin(const uint8_t *bw) {
     _window = {};
     _active = ready() && bw;
@@ -326,7 +345,7 @@ private:
     const bool holdWhite = _history && pass != TextPass::Clean;
     const bool holdBlack = _history && _pageValid && pass == TextPass::HoldBlack;
     const bool useHot = _chargeValid && pass == TextPass::HoldBlack;
-    const bool holdGray = holdBlack && _passHoldsGray;
+    const bool holdGray = holdBlack && (_passHoldsGray || _softHeld);
     for (uint32_t i = 0; i < _size; ++i) {
       const uint8_t gray = lo[i] | hi[i];
       const uint8_t white = static_cast<uint8_t>(_storage[i] & ~gray);
@@ -342,6 +361,7 @@ private:
       pageBlack[i] = black;
     }
     _paged = true;
+    _softHeld = false;
     return true;
   }
 
@@ -393,6 +413,7 @@ private:
   bool _enabled = false;
   bool _active = false, _onPanel = false, _history = false,
        _chargeValid = false, _failed = false, _holdGray = false,
-       _paged = false, _pageValid = false, _passHoldsGray = false;
+       _paged = false, _pageValid = false, _passHoldsGray = false,
+       _softHeld = false;  // recordFrame(): the next page keeps the soft edges
 };
 } // namespace freeink

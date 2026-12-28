@@ -61,7 +61,13 @@ refresh is forced clean after an absolute pass or cancellation, even when a
 caller has restored controller RAM in the meantime. This recovery belongs to
 the driver, not to an application-side panel-state flag.
 
-CrossPoint automatically selects this mode for unfiltered opaque sleep images,
+`Held` takes the same complete absolute planes, but drives only the pixels whose
+tone differs from what the panel shows. Only the UC8179 X4 Pro has it. Call
+`grayChangePercent(lsb, msb)` first: -1 means that the shown tones are unknown,
+and a Held pass would then draw nothing. Strips are not accepted. The next B/W
+refresh is not forced clean, because the driver still knows what is shown.
+
+CrossPoint automatically selects `Absolute` for unfiltered opaque sleep images,
 EPUB sleep covers, and grayscale BMP viewing on supported panels. Gray text-AA,
 EPUB/XTC page rendering and regular white-as-transparent BMP overlays keep their
 existing overlay pipeline. Alpha BMP and PNG sleep overlays select absolute mode

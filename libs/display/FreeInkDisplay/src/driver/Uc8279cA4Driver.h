@@ -43,6 +43,7 @@ class Uc8279cA4Driver : public PanelDriver {
   // which drives every pixel from any prior state.
   GrayscaleCapabilities grayscaleCapabilities(GrayscaleMode mode = GrayscaleMode::Overlay) const override {
     if (mode == GrayscaleMode::Overlay) return {GrayscaleEncoding::OverlayMasks, GrayscaleBase::Combined, true, false, false};
+    if (mode == GrayscaleMode::Held) return {};
     return {GrayscaleEncoding::AbsolutePlanes, GrayscaleBase::Combined, true, false, false};
   }
   void beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMode mode, RefreshMode fallback, bool turnOff) override;

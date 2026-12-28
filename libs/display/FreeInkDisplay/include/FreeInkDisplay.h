@@ -121,6 +121,11 @@ class FreeInkDisplay {
   // The next fast 16-level image does not reinforce pixels that stay black
   // (see PanelDriver::holdInkNextFrame). No refresh of its own.
   void holdInkNextFrame();
+  // The next fast 16-level image is for a key press: quick rather than complete.
+  // Some gray edge pixels may keep their old tone until a later frame, so show
+  // the same image again when input pauses; that costs nothing if none did.
+  // False when the panel has no quicker frame, and nothing has to follow.
+  bool quickNextFrame();
   // Calibration hooks: three numbers per level (0 = white .. 15 = darkest),
   // 16 rows, whose meaning is the panel driver's. setGray16Levels(nullptr)
   // returns to the built-in levels; getGray16Levels() reads the ones in use,
@@ -169,6 +174,11 @@ class FreeInkDisplay {
   // (full buffers or consecutive strips per plane) before displayGrayBuffer().
   // False means the requested mode is unavailable; no base was painted.
   bool displayGrayscaleBase(GrayscaleMode mode, RefreshMode fallback = HALF_REFRESH, bool turnOffScreen = false);
+  // How much of the panel (0-100, rounded up) would change its tone if these
+  // complete absolute planes were shown now; the measure for choosing between a
+  // Held and a Direct pass. -1 when the shown tones are not known, so a Held
+  // pass is not possible. Changes nothing on the panel.
+  int grayChangePercent(const uint8_t* lsbBuffer, const uint8_t* msbBuffer);
   void copyGrayscaleBuffers(const uint8_t* lsbBuffer, const uint8_t* msbBuffer);
   void copyGrayscaleLsbBuffers(const uint8_t* lsbBuffer);
   void copyGrayscaleMsbBuffers(const uint8_t* msbBuffer);

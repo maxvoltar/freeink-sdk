@@ -716,6 +716,13 @@ GrayscaleCapabilities FreeInkDisplay::grayscaleCapabilities(GrayscaleMode mode) 
   return caps;
 }
 
+int FreeInkDisplay::grayChangePercent(const uint8_t* lsbBuffer, const uint8_t* msbBuffer) {
+  if (!lsbBuffer || !msbBuffer || !grayscaleCapabilities(GrayscaleMode::Held).supported()) return -1;
+  DisplayPmLock pmLock;
+  syncPendingAsync();  // the shown tones are recorded when a refresh finishes
+  return _driver->grayChangePercent(lsbBuffer, msbBuffer);
+}
+
 bool FreeInkDisplay::supportsAsyncGrayscaleBase() const { return grayscaleCapabilities().asyncBase; }
 
 bool FreeInkDisplay::refreshBusy() {
@@ -1008,6 +1015,13 @@ void FreeInkDisplay::displayGrayBuffer(bool turnOffScreen, const unsigned char* 
     }
     _driver->displayGray(_bus, frameBuffer, turnOffScreen, nullptr, true);
     _inversionDirty = false;
+    if (_grayscaleMode == GrayscaleMode::Held) {
+      // Complete, and the driver still knows what is shown: no resync.
+      _grayscaleMode = GrayscaleMode::Overlay;
+      _grayRows[0] = _grayRows[1] = 0;
+      _grayPassFailed = true;
+      return;
+    }
     cancelGrayscalePass();
     return;
   }
@@ -1094,6 +1108,10 @@ bool FreeInkDisplay::displayGray16ImageAsync(const uint8_t* levels, bool turnOff
 
 void FreeInkDisplay::holdInkNextFrame() {
   if (_driver && _driver->supportsGray16Image()) _driver->holdInkNextFrame();
+}
+
+bool FreeInkDisplay::quickNextFrame() {
+  return _driver && _driver->supportsGray16Image() && _driver->quickNextFrame();
 }
 
 bool FreeInkDisplay::setGray16Levels(const uint8_t (*paths)[3]) {

@@ -130,7 +130,7 @@ stays dormant until that scan is calibrated.
 whatever the consumer requests: a differential first frame never drives pixels
 that stay white, which left a ghost of the sleep image. A Fast
 frame can skip panel power when the glass already shows the exact target. The TPS65185
-rails are held for 1 s after every frame, so passes in quick succession (typing,
+rails are held for 1 s after every frame (3 s after a quick one), so passes in quick succession (typing,
 list scrolling) skip the ~85 ms power-up, and a mutex keeps a frame in progress
 from being cut off when the hold lapses (measured 261 ms cold DU pass, 174-188 ms
 with the rails held, and typing on it validated on glass with no ghosting
@@ -190,7 +190,9 @@ both fast and clean gray requests use that cycle. When the previous levels
 are known, newly inked pixels start from white and pixels turning white
 receive the clearing frames for their recorded level. `holdInkNextFrame()` leaves the
 top-up for pixels that stay black out of the next fast gray image, for the frames of a
-menu over a page (not for an inverted image). A clean request after
+menu over a page (not for an inverted image). `quickNextFrame()` makes the next fast
+gray image a quick one for a key press: the few pixels that need the table's second
+stage keep their old tone until the next ordinary frame, which halves the phases. A clean request after
 a DU approximation also uses those recorded clearing frames. Measured on the
 Metalio E-Ink4-Plus against a ghost-free photo of the same screen, a redraw from white
 after the clear cycle left a splash's large black areas about 2.5% lighter than its white

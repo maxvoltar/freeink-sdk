@@ -7,8 +7,11 @@ namespace freeink {
 // Overlay uses the existing base + LSB/MSB mask API. Absolute requires planes
 // containing every pixel, including the B/W background. Direct uses that same
 // encoding with one combined activation using the full-quality image waveform.
+// Held takes absolute planes as well, but drives only the pixels whose tone
+// differs from what the panel shows: gray that stays gray is left alone. It
+// needs the shown tones, see FreeInkDisplay::grayChangePercent().
 // Querying selects no mode.
-enum class GrayscaleMode : uint8_t { Overlay, Absolute, Direct };
+enum class GrayscaleMode : uint8_t { Overlay, Absolute, Direct, Held };
 enum class GrayscaleEncoding : uint8_t { Unsupported, OverlayMasks, AbsolutePlanes };
 enum class GrayscaleBase : uint8_t { Separate, Combined };
 

@@ -23,6 +23,12 @@
 #else
 #define FREEINK_PLUS_VIRTUAL
 #endif
+// Likewise for the X4 Pro's held gray passes.
+#if FREEINK_DEVICE_X4PRO
+#define FREEINK_X4PRO_VIRTUAL virtual
+#else
+#define FREEINK_X4PRO_VIRTUAL
+#endif
 
 namespace freeink {
 
@@ -181,6 +187,10 @@ class PanelDriver {
   // the driver would otherwise reinforce them. For the frames of a menu over a
   // page, so the page's text does not get heavier under it.
   FREEINK_PLUS_VIRTUAL void holdInkNextFrame() {}
+  // The next fast 16-level image should be quick, for a key press: a few pixels
+  // may keep their old tone until a later frame, where bringing them along would
+  // make the whole frame longer. False = every frame takes the same time here.
+  FREEINK_PLUS_VIRTUAL bool quickNextFrame() { return false; }
 
   // Calibration: choose how each level of a 16-level image is driven.
   // paths[l] holds three numbers for level l (0 = white .. 15 = darkest);
@@ -201,6 +211,13 @@ class PanelDriver {
   virtual GrayscaleCapabilities grayscaleCapabilities(GrayscaleMode mode = GrayscaleMode::Overlay) const {
     (void)mode;
     return {};
+  }
+  // GrayscaleMode::Held: how much of the panel (0-100, rounded up) these absolute
+  // planes would change, or -1 when the shown tones are not known.
+  FREEINK_X4PRO_VIRTUAL int grayChangePercent(const uint8_t* lsb, const uint8_t* msb) {
+    (void)lsb;
+    (void)msb;
+    return -1;
   }
   // Compatibility queries describe Overlay mode. New callers use the descriptor.
   virtual bool supportsStripGrayscale() const { return grayscaleCapabilities().stripUploads; }
