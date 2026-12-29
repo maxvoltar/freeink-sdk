@@ -88,6 +88,13 @@ constexpr uint8_t kWipeLead = 7;
 constexpr uint8_t kWipeIdle[kWipeLead] = {0x01, 0x06, 0x05, 0x00, 0x00, 0x01, 0x01};
 constexpr uint8_t kWipeInk[PREBW_LUT_LEN] = {0x01, 0x86, 0x85, 0x00, 0x00, 0x01, 0x01, 0x01, 0x86, 0x81, 0x46,
                                              0x46, 0x01, 0x01, 0x01, 0x42, 0x44, 0x00, 0x00, 0x01, 0x01};
+// A gray area turns into the dots of a dimmed page: 25 frames to white, then 25 to
+// black, so that every dot is made next to paper at rest. The first bytes of 0x20..0x24.
+constexpr uint8_t kDotsLead[5][kWipeLead] = {
+    {0x01, 0x19, 0x19, 0x00, 0x00, 0x01, 0x01}, {0x01, 0x19, 0x19, 0x00, 0x00, 0x01, 0x01},
+    {0x01, 0x99, 0x19, 0x00, 0x00, 0x01, 0x01}, {0x01, 0x19, 0x59, 0x00, 0x00, 0x01, 0x01},
+    {0x01, 0x99, 0x59, 0x00, 0x00, 0x01, 0x01},
+};
 #endif
 
 const uint8_t* selectImagePacket() {
@@ -919,7 +926,7 @@ void Uc8279X4Driver::displayHeldGray(EpdBus& bus, bool turnOff) {
     // To black and white: runGrayscalePrecondition(), but a pixel that keeps its tone idles.
     stream(CMD_DTM1, 0xFF, Bits::Base0);
     stream(CMD_DTM2, 0xFF, Bits::Base1);
-    loadBaseTransition(bus, /*holdWhite=*/true, changes.wipe);
+    loadBaseTransition(bus, /*holdWhite=*/true, changes.wipe, changes.dots);
     activate(" 8279x4_held_base_DRF");
     bus.cmd(CMD_PARTIAL_OUT);
 
@@ -1119,7 +1126,7 @@ void Uc8279X4Driver::transitionGrayscaleBase(EpdBus& bus, const uint8_t* fb, boo
 
 // Full window, settings and tables of the pass to black and white. `holdWhite`:
 // (1,1) is not driven, instead of topping up white that stays.
-void Uc8279X4Driver::loadBaseTransition(EpdBus& bus, bool holdWhite, bool wipe) {
+void Uc8279X4Driver::loadBaseTransition(EpdBus& bus, bool holdWhite, bool wipe, bool dots) {
   const uint16_t xEnd = static_cast<uint16_t>(_w - 1);
   const uint16_t yStart = _cfg.gateOffset;
   const uint16_t yEnd = static_cast<uint16_t>(_cfg.gateOffset + _h - 1);
@@ -1152,6 +1159,12 @@ void Uc8279X4Driver::loadBaseTransition(EpdBus& bus, bool holdWhite, bool wipe) 
     // The VCOM row drives nothing.
     const auto& row = holdWhite && l[0] == 0x21 ? kXtfPreBwMid[0] : l;
 #if FREEINK_DEVICE_X4PRO
+    if (dots) {
+      uint8_t apart[PREBW_LUT_LEN] = {};
+      memcpy(apart, kDotsLead[l[0] - 0x20], kWipeLead);
+      bus.data(apart, PREBW_LUT_LEN);
+      continue;
+    }
     if (wipe) {
       uint8_t longer[PREBW_LUT_LEN];
       memcpy(longer, kWipeIdle, kWipeLead);
@@ -1161,6 +1174,7 @@ void Uc8279X4Driver::loadBaseTransition(EpdBus& bus, bool holdWhite, bool wipe) 
     }
 #else
     (void)wipe;
+    (void)dots;
 #endif
     bus.data(&row[1], PREBW_LUT_LEN);
   }

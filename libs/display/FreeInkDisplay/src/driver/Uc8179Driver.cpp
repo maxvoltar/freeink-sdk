@@ -140,6 +140,15 @@ const uint8_t kHeldWipe[5][43] = {
     {0x23, 0x00, 0x06, 0x05, 0x00, 0x00, 0x01, 0x55, 0x06, 0x01, 0x06, 0x06, 0x01, 0x50, 0x02, 0x04, 0x00, 0x00, 0x01},
     {0x24, 0xA0, 0x06, 0x05, 0x00, 0x00, 0x01, 0xA5, 0x06, 0x01, 0x06, 0x06, 0x01, 0x50, 0x02, 0x04, 0x00, 0x00, 0x01},
 };
+// The same when a gray area turns into the dots of a dimmed page: 25 frames to white,
+// then 25 to black, so that every dot is made next to paper at rest.
+const uint8_t kHeldDots[5][43] = {
+    {0x20, 0x00, 0x19, 0x19, 0x00, 0x00, 0x01},
+    {0x21, 0x00, 0x19, 0x19, 0x00, 0x00, 0x01},
+    {0x22, 0x80, 0x19, 0x19, 0x00, 0x00, 0x01},
+    {0x23, 0x10, 0x19, 0x19, 0x00, 0x00, 0x01},
+    {0x24, 0x90, 0x19, 0x19, 0x00, 0x00, 0x01},
+};
 // Lift: (0,1) = to light gray, (1,0) = to dark gray, (1,1) = turned white, which gets
 // its usual one frame, (0,0) = black, or a tone that stays. Both grays get one frame
 // more than in kGrayLuts and kDarkGrayLut, which left them darker than a Direct frame does.
@@ -1038,7 +1047,7 @@ void Uc8179Driver::displayHeldGray(EpdBus& bus, bool turnOff) {
     bus.waitBusy(" 8179_held_ready");
     stream(CMD_DTM1, Bits::Base0);
     stream(CMD_DTM2, Bits::Base1);
-    runHeldPass(bus, changes.wipe ? kHeldWipe : kHeldBase, " 8179_held_base_DRF");
+    runHeldPass(bus, changes.dots ? kHeldDots : changes.wipe ? kHeldWipe : kHeldBase, " 8179_held_base_DRF");
     if (changes.grays) {
       stream(CMD_DTM1, Bits::Tone0);
       stream(CMD_DTM2, Bits::Tone1);

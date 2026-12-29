@@ -721,6 +721,32 @@ static void testUc8179HeldGray() {
     show(d, bus, GrayscaleMode::Held, b0, b1);
   }
 
+  // Gray tiles turn into the dots of a dimmed page: every pixel's white ends before
+  // any black starts, so dots over a tile are made exactly like dots over paper.
+  {
+    auto from0 = b0, from1 = b1, to0 = b0, to1 = b1;
+    for (unsigned i = 3000; i < 5000; ++i) {
+      from0[i] = i < 4000 ? 0 : 0xFF;  // light gray, then paper
+      from1[i] = 0xFF;
+      to0[i] = to1[i] = 0x77;
+    }
+    show(d, bus, GrayscaleMode::Held, from0, from1);
+    bus.clear();
+    show(d, bus, GrayscaleMode::Held, to0, to1);
+    const auto tileDot = pixelDrives(bus, 0, 30)[0], tilePaper = pixelDrives(bus, 1, 30)[0];
+    const auto paperDot = pixelDrives(bus, 0, 30+10)[0], paper = pixelDrives(bus, 1, 30+10)[0];
+    assert(tileDot.size() == 50 && paperDot.size() == 50 && net(paper) == 0);
+    for (unsigned f = 0; f < 50; ++f) {
+      assert(tileDot[f] == (f < 25 ? -1 : 1) && paperDot[f] == (f < 25 ? 0 : 1));
+      assert(tilePaper[f] == (f < 25 ? -1 : 0));
+    }
+    // The dimmed page turning gray again makes no dots, and takes no longer.
+    bus.clear();
+    show(d, bus, GrayscaleMode::Held, from0, from1);
+    assert(pixelDrives(bus, 0, 30)[0].size() < 50);
+    show(d, bus, GrayscaleMode::Held, b0, b1);
+  }
+
   // A change with no new gray skips the lift.
   auto c0 = b0, c1 = b1;
   c0[2000] = c1[2000] = 0;
@@ -969,6 +995,32 @@ static void testUc8279HeldGray() {
     to1[3099] = 0;
     show(d, bus, GrayscaleMode::Held, to0, to1);
     assert(drives(bus, 1, 150)[0].size() < wiped.size());
+    show(d, bus, GrayscaleMode::Held, b0, b1);
+  }
+
+  // Gray tiles turn into the dots of a dimmed page: every pixel's white ends before
+  // any black starts, so dots over a tile are made exactly like dots over paper.
+  {
+    auto from0 = b0, from1 = b1, to0 = b0, to1 = b1;
+    for (unsigned i = 3000; i < 5000; ++i) {
+      from0[i] = i < 4000 ? 0 : 0xFF;  // light gray, then paper
+      from1[i] = 0xFF;
+      to0[i] = to1[i] = 0x77;
+    }
+    show(d, bus, GrayscaleMode::Held, from0, from1);
+    bus.clear();
+    show(d, bus, GrayscaleMode::Held, to0, to1);
+    const auto tileDot = drives(bus, 0, 150)[0], tilePaper = drives(bus, 1, 150)[0];
+    const auto paperDot = drives(bus, 0, 150+10)[0], paper = drives(bus, 1, 150+10)[0];
+    assert(tileDot.size() == 50 && paperDot.size() == 50 && net(paper) == 0);
+    for (unsigned f = 0; f < 50; ++f) {
+      assert(tileDot[f] == (f < 25 ? -1 : 1) && paperDot[f] == (f < 25 ? 0 : 1));
+      assert(tilePaper[f] == (f < 25 ? -1 : 0));
+    }
+    // The dimmed page turning gray again makes no dots, and takes no longer.
+    bus.clear();
+    show(d, bus, GrayscaleMode::Held, from0, from1);
+    assert(drives(bus, 0, 150)[0].size() < 50);
     show(d, bus, GrayscaleMode::Held, b0, b1);
   }
 

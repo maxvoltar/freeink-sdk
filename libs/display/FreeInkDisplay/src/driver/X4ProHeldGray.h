@@ -146,13 +146,20 @@ class X4ProHeldGray {
     // Solid parts go from one ink tone to another: they need a base waveform that wipes
     // them first. A push to black alone leaves the old picture readable in them.
     bool wipe = false;
+    // A gray area turns into the dots of a dimmed page. While the paper around a dot is
+    // still being whitened, the dot comes out smaller than one on resting paper, and the
+    // area stays visible in the dots. The base must end all its white before any black.
+    bool dots = false;
   };
   Changes changes() const {
     // Runs of 8 such pixels, in the whole frame. The soft edges of one letter make
     // hardly any, so a key press keeps the shorter frame.
     static constexpr uint32_t kWipeFrom = 16;
+    // Bytes of dots, 1 pixel in 4 (GfxRenderer::veilDots in Kaft; at night the tiles turn
+    // solid black, which is the wipe). Text makes a few by chance; one tile makes about 2000.
+    static constexpr uint32_t kDotsFrom = 500;
     Changes out;
-    uint32_t solid = 0;
+    uint32_t solid = 0, dotted = 0;
     const View v = view();
     for (uint32_t i = 0; i < v.size; i++) {
       const uint8_t d = v.driven(i);
@@ -160,9 +167,13 @@ class X4ProHeldGray {
       out.any = true;
       out.grays |= (d & (v.next0[i] ^ v.next1[i])) != 0;
       const uint8_t white = static_cast<uint8_t>((v.shown0[i] & v.shown1[i]) | v.soft[i] | (v.next0[i] & v.next1[i]));
-      solid += static_cast<uint8_t>(d & ~white) == 0xFF;
+      const uint8_t ink = static_cast<uint8_t>(d & ~white);  // one ink tone to another
+      solid += ink == 0xFF;
+      const uint8_t dot = static_cast<uint8_t>(ink & ~(v.next0[i] | v.next1[i]));  // now black
+      dotted += dot == 0x88 || dot == 0x22;
     }
     out.wipe = solid >= kWipeFrom;
+    out.dots = dotted >= kDotsFrom;
     return out;
   }
   // The held pass is done. The next book page then holds what stays.

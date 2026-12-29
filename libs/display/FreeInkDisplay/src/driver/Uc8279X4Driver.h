@@ -166,7 +166,7 @@ class Uc8279X4Driver : public PanelDriver {
   void runGrayscalePrecondition(EpdBus& bus);
   // Window of the visible gates, settings and tables of the pass to black and white.
   // Follow it with PON, a refresh and PTOUT.
-  void loadBaseTransition(EpdBus& bus, bool holdWhite, bool wipe = false);
+  void loadBaseTransition(EpdBus& bus, bool holdWhite, bool wipe = false, bool dots = false);
 #if FREEINK_DEVICE_X4PRO
   // Load _held from whatever last reached the glass, if known.
   bool loadShownTones();
