@@ -424,17 +424,90 @@ bool g_holdInkOnce = false;
 // Set by quickNextFrame(), for the next 16-level image only.
 bool g_quickOnce = false;
 
+// Around g_area, black next to a pixel that is pushed to white and back ends a little lighter: a thin
+// light line along the area's edge (seen on the reader's dark sleep clock). So the resting black just
+// outside gets a few black pushes with the area's last ones, and resting white a few white ones.
+// Tune here.
+constexpr int kAreaRimPixels = 2;
+constexpr int kAreaRimPushes = 4;
+// Difference bytes (to << 4 | from) that stand for the rim while the area is drawn. A real pixel
+// with one of them is driven as black (white) that stays the same instead.
+constexpr uint8_t kRimBlack = 0x01, kRimWhite = 0xFE;
+
+// The two bits a phase holds for a difference byte.
+uint8_t& stepsOf(uint8_t* phase, const uint8_t code) { return phase[(code >> 4) * 4 + (code & 0x0F) / 4]; }
+int stepShift(const uint8_t code) { return 6 - 2 * (code & 3); }
+
+// While it lives, the full table drives kRimBlack and kRimWhite with the last pushes of black and
+// white that stay the same.
+class RimSteps {
+ public:
+  RimSteps() : table_(tableOf()), luts_(const_cast<uint8_t*>(table_->luts)) {
+    // Built in RAM by my_waveform_init(); epdiy only hands it out const.
+    for (int side = 0; side < 2; ++side) {
+      const uint8_t rim = side ? kRimWhite : kRimBlack, same = side ? 0xFF : 0x00;
+      const int push = side ? 2 : 1;
+      int left = kAreaRimPushes;
+      for (int f = table_->phases - 1; f >= 0; --f) {
+        uint8_t* const phase = luts_ + f * 64;
+        uint8_t& steps = stepsOf(phase, rim);
+        saved_[side][f] = steps;
+        const bool drive = left > 0 && ((stepsOf(phase, same) >> stepShift(same)) & 3) == push;
+        if (drive) --left;
+        steps = static_cast<uint8_t>((steps & ~(3 << stepShift(rim))) | (drive ? push << stepShift(rim) : 0));
+      }
+    }
+  }
+  ~RimSteps() {
+    for (int f = 0; f < table_->phases; ++f) {
+      stepsOf(luts_ + f * 64, kRimBlack) = saved_[0][f];
+      stepsOf(luts_ + f * 64, kRimWhite) = saved_[1][f];
+    }
+  }
+  RimSteps(const RimSteps&) = delete;
+  RimSteps& operator=(const RimSteps&) = delete;
+
+ private:
+  static constexpr int kMaxPhases = 64;
+  static const EpdWaveformPhases* tableOf() {
+    for (int i = 0; i < MY_WAVEFORM.num_modes; ++i) {
+      if (MY_WAVEFORM.mode_data[i]->type == MODE_GC16) return MY_WAVEFORM.mode_data[i]->range_data[0];
+    }
+    return MY_WAVEFORM.mode_data[0]->range_data[0];
+  }
+  const EpdWaveformPhases* table_;
+  uint8_t* luts_;
+  uint8_t saved_[2][kMaxPhases];
+};
+
 // Every pixel of g_area from what the glass shows, as epd_hl_update_screen_full() does for the
 // whole panel: a pixel that stays the same still gets the table's clearing pulses.
 enum EpdDrawError updateAreaFull(const int temperature) {
-  const int height = epd_height();
-  const int columnBytes = epd_width() / 2;
+  const int width = epd_width(), height = epd_height();
+  const int columnBytes = width / 2;
   epd_difference_image_cropped(g_hl.front_fb, g_hl.back_fb, epd_full_screen(), g_hl.difference_fb, g_hl.dirty_lines,
                                g_hl.dirty_columns);
-  for (int y = 0; y < height; ++y) g_hl.dirty_lines[y] = y >= g_area.y && y < g_area.y + g_area.height;
+  const int left = g_area.x, right = g_area.x + g_area.width;
+  const int top = g_area.y, bottom = g_area.y + g_area.height;
+  // The area and its rim; columns go by two pixels.
+  const int fromByte = std::max(0, (left - kAreaRimPixels) / 2);
+  const int toByte = std::min(columnBytes, (right + kAreaRimPixels + 1) / 2);
+  const int fromLine = std::max(0, top - kAreaRimPixels), toLine = std::min(height, bottom + kAreaRimPixels);
+  for (int y = fromLine; y < toLine; ++y) {
+    uint8_t* const line = g_hl.difference_fb + static_cast<size_t>(width) * y;
+    for (int x = fromByte * 2; x < toByte * 2; ++x) {
+      uint8_t& code = line[x];
+      if (code == kRimBlack) code = 0x00;
+      if (code == kRimWhite) code = 0xFF;
+      if (y >= top && y < bottom && x >= left && x < right) continue;
+      if (code == 0x00) code = kRimBlack;
+      if (code == 0xFF) code = kRimWhite;
+    }
+  }
+  for (int y = 0; y < height; ++y) g_hl.dirty_lines[y] = y >= fromLine && y < toLine;
   memset(g_hl.dirty_columns, 0, columnBytes);
-  const int from = std::max(0, g_area.x / 2), to = std::min(columnBytes, (g_area.x + g_area.width + 1) / 2);
-  if (to > from) memset(g_hl.dirty_columns + from, 0xFF, to - from);
+  if (toByte > fromByte) memset(g_hl.dirty_columns + fromByte, 0xFF, toByte - fromByte);
+  const RimSteps rim;
   const enum EpdDrawError err =
       epd_draw_base(epd_full_screen(), g_hl.difference_fb, epd_full_screen(),
                     static_cast<EpdDrawMode>(MODE_PACKING_1PPB_DIFFERENCE | MODE_GC16),

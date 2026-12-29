@@ -165,6 +165,7 @@ python3 libs/display/FreeInkDisplay/test/host/run_picco.py
 python3 libs/display/FreeInkDisplay/test/host/run_e1001.py
 python3 libs/display/FreeInkDisplay/test/host/run_epdiy_policy.py
 python3 libs/display/FreeInkDisplay/test/host/run_epdiy_join.py
+python3 libs/display/FreeInkDisplay/test/host/run_epdiy_area.py
 ```
 
 These compile production drivers against recording buses. The Pro suite also
