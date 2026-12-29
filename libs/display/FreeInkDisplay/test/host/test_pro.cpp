@@ -693,6 +693,32 @@ static void testUc8179HeldGray() {
   show(d, bus, GrayscaleMode::Held, b0, b1);
   for (const auto& w : bus.writes) assert(w.command != 0x12);
 
+  // From one ink tone to another over an area: wiped first, as strongly to white as
+  // to black. Every row keeps the same length, and the other pixels their doses.
+  {
+    auto from0 = b0, from1 = b1, to0 = b0, to1 = b1;
+    for (unsigned i = 3000; i < 3100; ++i) from0[i] = from1[i] = to0[i] = to1[i] = 0;
+    for (unsigned i = 3000; i < 3063; ++i) from1[i] = 0xFF;  // light, 504 pixels
+    to1[3099] = 0xFF;                                      // black to light
+    from0[3200] = from1[3200] = 0xFF;                      // white to black
+    to0[3200] = to1[3200] = 0;
+    show(d, bus, GrayscaleMode::Held, from0, from1);
+    bus.clear();
+    show(d, bus, GrayscaleMode::Held, to0, to1);
+    const auto wiped = pixelDrives(bus, 0, 30)[0], lifted = pixelDrives(bus, 99 * 8, 30)[0], inked = pixelDrives(bus, 0, 32)[0];
+    assert(std::count(wiped.begin(), wiped.end(), -1) == 18 && std::count(wiped.begin(), wiped.end(), 1) == 18);
+    assert(wiped == lifted && wiped.back() == 1 && net(inked) == 25 && inked.size() == wiped.size());
+    assert(net(pixelDrives(bus, 63 * 8, 30)[0]) == 0);  // black before and after
+    // Soft edges, however many, do not make the frame longer.
+    for (unsigned i = 3000; i < 3063; ++i) from0[i] = to0[i] = to1[i] = 0, from1[i] = 0x7E;
+    show(d, bus, GrayscaleMode::Held, from0, from1);
+    bus.clear();
+    to1[3099] = 0;
+    show(d, bus, GrayscaleMode::Held, to0, to1);
+    assert(pixelDrives(bus, 1, 30)[0].size() < wiped.size());
+    show(d, bus, GrayscaleMode::Held, b0, b1);
+  }
+
   // A change with no new gray skips the lift.
   auto c0 = b0, c1 = b1;
   c0[2000] = c1[2000] = 0;
@@ -916,6 +942,32 @@ static void testUc8279HeldGray() {
       assert(passes == drives(bus, held[x], 128));
     }
     free(overlay._grayBase);
+  }
+
+  // From one ink tone to another over an area: wiped first, as strongly to white as
+  // to black. Every row keeps the same length, and the other pixels their doses.
+  {
+    auto from0 = b0, from1 = b1, to0 = b0, to1 = b1;
+    for (unsigned i = 3000; i < 3100; ++i) from0[i] = from1[i] = to0[i] = to1[i] = 0;
+    for (unsigned i = 3000; i < 3063; ++i) from1[i] = 0xFF;  // light, 504 pixels
+    to1[3099] = 0xFF;                                      // black to light
+    from0[3200] = from1[3200] = 0xFF;                      // white to black
+    to0[3200] = to1[3200] = 0;
+    show(d, bus, GrayscaleMode::Held, from0, from1);
+    bus.clear();
+    show(d, bus, GrayscaleMode::Held, to0, to1);
+    const auto wiped = drives(bus, 0, 150)[0], lifted = drives(bus, 99 * 8, 150)[0], inked = drives(bus, 0, 152)[0];
+    assert(std::count(wiped.begin(), wiped.end(), -1) == 18 && std::count(wiped.begin(), wiped.end(), 1) == 18);
+    assert(wiped == lifted && wiped.back() == 1 && net(inked) == 25 && inked.size() == wiped.size());
+    assert(net(drives(bus, 63 * 8, 150)[0]) == 0);  // black before and after
+    // Soft edges, however many, do not make the frame longer.
+    for (unsigned i = 3000; i < 3063; ++i) from0[i] = to0[i] = to1[i] = 0, from1[i] = 0x7E;
+    show(d, bus, GrayscaleMode::Held, from0, from1);
+    bus.clear();
+    to1[3099] = 0;
+    show(d, bus, GrayscaleMode::Held, to0, to1);
+    assert(drives(bus, 1, 150)[0].size() < wiped.size());
+    show(d, bus, GrayscaleMode::Held, b0, b1);
   }
 
   // The same frame again leaves the panel alone; a change without a gray takes one

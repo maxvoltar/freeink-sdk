@@ -81,6 +81,15 @@ const uint8_t kXtfPreBwMid[5][PREBW_LUT_LEN + 1] = {
     // remaining bytes of each 42-byte table are zero (aggregate init).
 };
 
+#if FREEINK_DEVICE_X4PRO
+// The old picture is wiped before one ink tone turns into another in a held pass:
+// 11 frames come before every row, and this row makes them 18 to white, 18 to black.
+constexpr uint8_t kWipeLead = 7;
+constexpr uint8_t kWipeIdle[kWipeLead] = {0x01, 0x06, 0x05, 0x00, 0x00, 0x01, 0x01};
+constexpr uint8_t kWipeInk[PREBW_LUT_LEN] = {0x01, 0x86, 0x85, 0x00, 0x00, 0x01, 0x01, 0x01, 0x86, 0x81, 0x46,
+                                             0x46, 0x01, 0x01, 0x01, 0x42, 0x44, 0x00, 0x00, 0x01, 0x01};
+#endif
+
 const uint8_t* selectImagePacket() {
   const uint8_t variant = BoardConfig::ACTIVE.displayControllerVariant;
   if (BoardConfig::ACTIVE.board != BoardConfig::Board::XteinkX4Pro) return nullptr;
@@ -910,7 +919,7 @@ void Uc8279X4Driver::displayHeldGray(EpdBus& bus, bool turnOff) {
     // To black and white: runGrayscalePrecondition(), but a pixel that keeps its tone idles.
     stream(CMD_DTM1, 0xFF, Bits::Base0);
     stream(CMD_DTM2, 0xFF, Bits::Base1);
-    loadBaseTransition(bus, /*holdWhite=*/true);
+    loadBaseTransition(bus, /*holdWhite=*/true, changes.wipe);
     activate(" 8279x4_held_base_DRF");
     bus.cmd(CMD_PARTIAL_OUT);
 
@@ -1110,7 +1119,7 @@ void Uc8279X4Driver::transitionGrayscaleBase(EpdBus& bus, const uint8_t* fb, boo
 
 // Full window, settings and tables of the pass to black and white. `holdWhite`:
 // (1,1) is not driven, instead of topping up white that stays.
-void Uc8279X4Driver::loadBaseTransition(EpdBus& bus, bool holdWhite) {
+void Uc8279X4Driver::loadBaseTransition(EpdBus& bus, bool holdWhite, bool wipe) {
   const uint16_t xEnd = static_cast<uint16_t>(_w - 1);
   const uint16_t yStart = _cfg.gateOffset;
   const uint16_t yEnd = static_cast<uint16_t>(_cfg.gateOffset + _h - 1);
@@ -1142,6 +1151,17 @@ void Uc8279X4Driver::loadBaseTransition(EpdBus& bus, bool holdWhite) {
     bus.cmd(l[0]);
     // The VCOM row drives nothing.
     const auto& row = holdWhite && l[0] == 0x21 ? kXtfPreBwMid[0] : l;
+#if FREEINK_DEVICE_X4PRO
+    if (wipe) {
+      uint8_t longer[PREBW_LUT_LEN];
+      memcpy(longer, kWipeIdle, kWipeLead);
+      memcpy(longer + kWipeLead, &row[1], PREBW_LUT_LEN - kWipeLead);
+      bus.data(l[0] == 0x24 ? kWipeInk : longer, PREBW_LUT_LEN);
+      continue;
+    }
+#else
+    (void)wipe;
+#endif
     bus.data(&row[1], PREBW_LUT_LEN);
   }
 }

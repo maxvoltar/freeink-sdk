@@ -143,15 +143,26 @@ class X4ProHeldGray {
   struct Changes {
     bool any = false;
     bool grays = false;  // some changed pixel ends in a gray
+    // Solid parts go from one ink tone to another: they need a base waveform that wipes
+    // them first. A push to black alone leaves the old picture readable in them.
+    bool wipe = false;
   };
   Changes changes() const {
+    // Runs of 8 such pixels, in the whole frame. The soft edges of one letter make
+    // hardly any, so a key press keeps the shorter frame.
+    static constexpr uint32_t kWipeFrom = 16;
     Changes out;
+    uint32_t solid = 0;
     const View v = view();
-    for (uint32_t i = 0; i < v.size && !out.grays; i++) {
+    for (uint32_t i = 0; i < v.size; i++) {
       const uint8_t d = v.driven(i);
-      out.any |= d != 0;
-      out.grays = (d & (v.next0[i] ^ v.next1[i])) != 0;
+      if (!d) continue;
+      out.any = true;
+      out.grays |= (d & (v.next0[i] ^ v.next1[i])) != 0;
+      const uint8_t white = static_cast<uint8_t>((v.shown0[i] & v.shown1[i]) | v.soft[i] | (v.next0[i] & v.next1[i]));
+      solid += static_cast<uint8_t>(d & ~white) == 0xFF;
     }
+    out.wipe = solid >= kWipeFrom;
     return out;
   }
   // The held pass is done. The next book page then holds what stays.
