@@ -23,6 +23,7 @@ code=r'''
 #include <string>
 #include <cstdlib>
 #include <algorithm>
+#include <utility>
 #define MALLOC_CAP_SPIRAM 0
 #define MALLOC_CAP_8BIT 0
 static bool failAlloc;
@@ -45,7 +46,8 @@ static EpdWaveform MY_WAVEFORM,fastWave,shortDWave,tunedWave{1,1,tunedModes};
 static std::string calls;
 static const EpdWaveform* selected;
 static int lastMode;  // MODE_GC16 / MODE_DU of the last panel call
-static bool g_started=true,g_basePending,g_resyncPending,g_firstFrameAllPixels,g_glassFromBeforeBoot,g_glassMatchesFront=true,g_grayApprox,g_slowPixelsLeft;
+static bool g_started=true,g_basePending,g_resyncPending,g_firstFrameAllPixels,g_glassFromBeforeBoot,g_glassMatchesFront=true,g_grayApprox,g_afterQuickFrame,g_skipTopUps;
+static std::atomic<bool> g_slowPixelsLeft{false};
 static unsigned changed;
 static uint32_t expandFrame(const uint8_t*) {return changed;}
 enum EpdDrawError {EPD_DRAW_SUCCESS=0, EPD_DRAW_EMPTY_LINE_QUEUE=1, FAILED=2, EPD_DRAW_FAILED_ALLOC=0x10};
@@ -328,17 +330,22 @@ int main() {
  assert(driver.slowPixelsLeft());
  memcpy(backFb,frontFb,sizeof(backFb));g_glassMatchesFront=true;
  // The same image as an ordinary frame brings it along, and only then is it free.
+ // It tops up neither black nor white again; the frame after it does.
  assert(driver.displayGray16ImageStart(bus,pressed,true,true,&consumed) && g_queuedDraw==Draw::Tuned && frontFb[0]==0x80);
  assert(!driver.slowPixelsLeft());
+ memcpy(before,tunedSteps,sizeof(before));tunedSteps[0]|=0x40;tunedSteps[63]|=0x02;
+ assert(drawFront(g_queuedDraw) && !(drawnSteps[0]&0xC0) && !(drawnSteps[63]&3) && (tunedSteps[0]&0x40) && (tunedSteps[63]&3)==2);
+ assert(drawFront(Draw::Tuned) && (drawnSteps[0]&0x40) && (drawnSteps[63]&3)==2);
+ memcpy(tunedSteps,before,sizeof(before));
  completeQueuedPass();waitPass();memcpy(backFb,frontFb,sizeof(backFb));g_glassMatchesFront=true;
  assert(!driver.displayGray16ImageStart(bus,pressed,true,true,&consumed) && consumed);
  // A menu over a page: quick and held together. Black gets no top-up, the slow
  // pixel waits, and the held frame that follows draws only that pixel.
  pressed[0]=0xF3;  // 7>3, slow
  pressed[4]=0xF0;
- memcpy(before,tunedSteps,sizeof(before));for(int f=0;f<4;++f)tunedSteps[f*64]|=0x40;
+ memcpy(before,tunedSteps,sizeof(before));for(int f=0;f<4;++f){tunedSteps[f*64]|=0x40;tunedSteps[f*64+63]|=0x02;}
  assert(driver.quickNextFrame());driver.holdInkNextFrame();
- assert(driver.displayGray16Image(bus,pressed,true,true) && !(drawnSteps[0]&0xC0) && (tunedSteps[0]&0x40));
+ assert(driver.displayGray16Image(bus,pressed,true,true) && !(drawnSteps[0]&0xC0) && (tunedSteps[0]&0x40) && (drawnSteps[63]&3)==2);
  assert(frontFb[0]==0x80 && frontFb[4]==0xF0 && driver.slowPixelsLeft());
  memcpy(tunedSteps,before,sizeof(before));memcpy(backFb,frontFb,sizeof(backFb));g_glassMatchesFront=true;
  driver.holdInkNextFrame();

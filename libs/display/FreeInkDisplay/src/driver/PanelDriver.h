@@ -195,13 +195,13 @@ class PanelDriver {
   // the driver would otherwise reinforce them. For the frames of a menu over a
   // page, so the page's text does not get heavier under it.
   FREEINK_PLUS_VIRTUAL void holdInkNextFrame() {}
-  // The next fast 16-level image should be quick, for a key press or a menu: a
+  // The next fast 16-level image should be quick, for a key press: a
   // few pixels may keep their old tone until a later frame, where drawing them
   // now would make the whole frame longer. False = every frame takes the same
   // time here.
   FREEINK_PLUS_VIRTUAL bool quickNextFrame() { return false; }
   // The last frame was a quick one that left such pixels. The same image as an
-  // ordinary frame draws them.
+  // ordinary frame draws them, without reinforcing the pixels that rest.
   FREEINK_PLUS_VIRTUAL bool slowPixelsLeft() const { return false; }
 
   // A deferred frame is still being drawn. Overridden where a task draws it and

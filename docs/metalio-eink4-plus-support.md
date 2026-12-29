@@ -191,9 +191,10 @@ are known, newly inked pixels start from white and pixels turning white
 receive the clearing frames for their recorded level. `holdInkNextFrame()` leaves the
 top-up for pixels that stay black out of the next fast gray image, for the frames of a
 menu over a page (not for an inverted image). `quickNextFrame()` makes the next fast
-gray image a quick one, for a key press or a menu: the few pixels that need the table's second
+gray image a quick one, for a key press: the few pixels that need the table's second
 stage keep their old tone until the next ordinary frame, which about halves the phases.
-`slowPixelsLeft()` says whether it left any. With more than 1/64 of the panel waiting the
+`slowPixelsLeft()` says whether it left any. The frame that then draws them gives resting
+black and white no top-up, because the quick frame did. With more than 1/64 of the panel waiting the
 frame is an ordinary one. The two calls combine.
 A quick image shown with `displayGray16ImageAsync()` while an earlier quick one is still being
 drawn joins that pass instead of waiting for it (`EpdiyJoin.h`): resting pixels start at the next phase, moving ones

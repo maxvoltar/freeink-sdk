@@ -23,6 +23,7 @@
 #endif
 
 #include <algorithm>
+#include <utility>
 #include <atomic>
 #include <cstring>
 
@@ -111,6 +112,11 @@ void buildExpandTable() {
 // True while the front buffer holds a quick frame that left pixels at their old
 // tone (deferSlowPixels). Every new frame starts by clearing it.
 std::atomic<bool> g_slowPixelsLeft{false};
+// The 16-level image being planned follows such a quick frame.
+bool g_afterQuickFrame = false;
+// The next pass leaves out the top-up for pixels that stay white or black: the
+// quick frame before it gave one. Set by planGray16(), used up by drawFront().
+bool g_skipTopUps = false;
 
 // Returns how many 8-pixel groups differ from the frame EPDiy last drew. The
 // front buffer still holds that frame until it is overwritten here.
@@ -233,25 +239,31 @@ void pullBlackToGray(const my_tuned_level_t (&levels)[16]) {
 
 // The calibration table gives a pixel that stays black a top-up in every frame.
 // Over the frames of a menu opening and closing, that makes the text it only
-// dimmed heavier than the text it covered, which is drawn once. This takes the
-// top-up out of the table for one draw; endHeldInk() puts it back.
+// dimmed heavier than the text it covered, which is drawn once. White gets one
+// too. This takes a top-up out of the table for one draw; endHeldTopUp() puts it back.
 constexpr int kMaxTunedPhases = 64;  // MY_TUNED_MAX_PHASES
-constexpr uint8_t kBlackToBlack = 0xC0;
 
-struct HeldInk {
+struct TopUp {
+  uint8_t offset;  // of the table's [to][from / 4] byte within a phase
+  uint8_t mask;    // of [from] in that byte
+};
+constexpr TopUp kBlackTopUp = {0, 0xC0};
+constexpr TopUp kWhiteTopUp = {15 * 4 + 3, 0x03};
+
+struct HeldTopUp {
   bool active = false;
   uint8_t steps[kMaxTunedPhases];
 };
 
-// The table's [phase][to black][from 0..3] byte is luts[phase * 64].
-void beginHeldInk(HeldInk& held) {
+void beginHeldTopUp(HeldTopUp& held, const TopUp& topUp) {
   const EpdWaveformPhases* table = my_waveform_tuned()->mode_data[0]->range_data[0];
   if (table->phases > kMaxTunedPhases) return;
   // Built in PSRAM by my_waveform_tuned_set(); epdiy only hands it out const.
   uint8_t* luts = const_cast<uint8_t*>(table->luts);
   for (int f = 0; f < table->phases; ++f) {
-    held.steps[f] = luts[f * 64];
-    luts[f * 64] &= static_cast<uint8_t>(~kBlackToBlack);
+    uint8_t& steps = luts[f * 64 + topUp.offset];
+    held.steps[f] = steps;
+    steps &= static_cast<uint8_t>(~topUp.mask);
   }
   held.active = true;
 }
@@ -279,8 +291,7 @@ struct SlowPairs {
 };
 
 uint32_t maxSlowPixels() {
-  // Tune here: a 64th of the panel. A key press has a few hundred such pixels,
-  // the reading menu over a page about 5000 of the 13000 this allows.
+  // Tune here: a 64th of the panel. A key press has a few hundred such pixels.
   constexpr uint32_t kMaxDeferredDivisor = 64;
   return static_cast<uint32_t>(epd_width()) * epd_height() / kMaxDeferredDivisor;
 }
@@ -324,11 +335,11 @@ bool deferSlowPixels() {
   return true;
 }
 
-void endHeldInk(const HeldInk& held) {
+void endHeldTopUp(const HeldTopUp& held, const TopUp& topUp) {
   if (!held.active) return;
   const EpdWaveformPhases* table = my_waveform_tuned()->mode_data[0]->range_data[0];
   uint8_t* luts = const_cast<uint8_t*>(table->luts);
-  for (int f = 0; f < table->phases; ++f) luts[f * 64] = held.steps[f];
+  for (int f = 0; f < table->phases; ++f) luts[f * 64 + topUp.offset] = held.steps[f];
 }
 #endif
 
@@ -340,7 +351,7 @@ uint32_t mapGray16Image(const uint8_t* levels, bool& approx, bool inverted = fal
   const uint32_t total = epdiyDriver().geometry().bufferSize * 4;
   uint32_t changed = 0;
   approx = false;
-  g_slowPixelsLeft = false;
+  g_afterQuickFrame = g_slowPixelsLeft.exchange(false);
   if (g_tuned) {
     // Level 15 - ink with the nibbles swapped is ~byte with the nibbles
     // swapped, four bytes at a time (upstream's bulk path).
@@ -495,6 +506,7 @@ bool planGray16(const bool fast, const uint32_t changed, const bool inverted, Dr
   if ((how == Draw::Tuned || how == Draw::TunedHold) && quick && my_waveform_tuned() && deferSlowPixels()) {
     how = how == Draw::TunedHold ? Draw::TunedQuickHold : Draw::TunedQuick;
   }
+  g_skipTopUps = g_afterQuickFrame && (how == Draw::Tuned || how == Draw::TunedHold);
 #endif
   return true;
 }
@@ -590,8 +602,10 @@ bool drawFront(Draw how, const bool grayApprox = false) {
   if ((how == Draw::Tuned || quick || held || how == Draw::TunedClean || how == Draw::TunedCleanFromFront) &&
       my_waveform_tuned())
     waveform = my_waveform_tuned();
-  HeldInk heldInk;
-  if (held && my_waveform_tuned()) beginHeldInk(heldInk);
+  const bool skipTopUps = std::exchange(g_skipTopUps, false);
+  HeldTopUp heldBlack, heldWhite;
+  if ((held || skipTopUps) && my_waveform_tuned()) beginHeldTopUp(heldBlack, kBlackTopUp);
+  if (skipTopUps && my_waveform_tuned()) beginHeldTopUp(heldWhite, kWhiteTopUp);
 #endif
   epd_hl_waveform(&g_hl, waveform);
   // Drive every pixel to white with the full GC16 table, keeping the frame.
@@ -702,7 +716,8 @@ bool drawFront(Draw how, const bool grayApprox = false) {
     }
   }
 #ifdef MY_WAVEFORM_HAS_TUNED
-  endHeldInk(heldInk);
+  endHeldTopUp(heldBlack, kBlackTopUp);
+  endHeldTopUp(heldWhite, kWhiteTopUp);
 #endif
   // No memory for the white pass: nothing was drawn, so the next frame still
   // owes the clean pass.
