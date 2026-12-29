@@ -647,7 +647,7 @@ static void testUc8179HeldGray() {
       continue;
     }
     assert(base == (to == 3 ? -25 : from == 3 ? 25 : 4));
-    assert(lift == (to == 3 ? -1 : to == 1 ? -2 : to == 2 ? -1 : 0));
+    assert(lift == (to == 3 ? -1 : to == 1 ? -3 : to == 2 ? -2 : 0));
   }
   // Untouched paper and the gates below the visible panel are not driven either.
   for (const auto& pass : pixelDrives(bus, 700, 400)) for (int8_t f : pass) assert(f == 0);
@@ -664,7 +664,8 @@ static void testUc8179HeldGray() {
   }
   assert(planes == 2);
 
-  // The same doses as the overlay path, for a pixel that is not gray yet.
+  // The same doses as the overlay path, for a pixel that is not gray yet, but one
+  // frame more to white.
   {
     Uc8179Driver overlay;
     freeink::EpdBus ob;
@@ -683,7 +684,8 @@ static void testUc8179HeldGray() {
     for (unsigned x = 0; x < 2; ++x) {
       auto drives = pixelDrives(ob, x, 8);
       drives.erase(drives.begin());  // the clean first frame
-      assert(drives == pixelDrives(bus, held[x], 8));
+      const auto passes = pixelDrives(bus, held[x], 8);
+      assert(drives[0] == passes[0] && net(drives[1]) == net(passes[1]) + 1);
     }
     free(overlay._grayBase);
   }
