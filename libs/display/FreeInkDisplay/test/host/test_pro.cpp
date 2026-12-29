@@ -1369,6 +1369,57 @@ static void testUc8179Progress() {
   free(d._grayBase);
 }
 
+// The Kaft sleep clock: after its clean refresh and after a minute update (a fresh start, the shown
+// frame given as baseline) a tone gets the same last drives, and the rest of the screen none.
+static void testUc8179ClockSteps() {
+  // x 0 black, 1 dark, 2 light, 3 white, in row 8; row 9 is the same but does not change.
+  Bytes base(48000, 0), lsb(48000, 0), msb(48000, 0);
+  for (const size_t row : {800, 900}) {
+    base[row] = 0x10;
+    lsb[row] = 0x40;
+    msb[row] = 0x60;
+  }
+  Bytes opposite(48000), box = base;
+  for (size_t i = 0; i < base.size(); ++i) opposite[i] = uint8_t(~base[i]);
+  box[800] = uint8_t(~base[800]);
+  const auto window = [](Uc8179Driver& d, EpdBus& bus, const Bytes& fb) {
+    d.displayWindow(bus, fb.data(), nullptr, 0, 0, 800, 480, false);
+  };
+  const auto grays = [](Uc8179Driver& d, EpdBus& bus, const Bytes& l, const Bytes& m) {
+    d.copyGrayscaleLsb(bus, l.data());
+    d.copyGrayscaleMsb(bus, m.data());
+    d.displayGray(bus, m.data(), false, nullptr, false);
+  };
+  Uc8179Driver full, minute;
+  EpdBus fullBus, minuteBus;
+  full.begin(fullBus);
+  full.display(fullBus, opposite.data(), nullptr, RefreshMode::Half, false);
+  window(full, fullBus, base);
+  grays(full, fullBus, lsb, msb);
+
+  minute.begin(minuteBus);
+  minute.skipInitialResync();
+  minute.cleanupGrayscaleBuffers(minuteBus, base.data());
+  window(minute, minuteBus, box);
+  window(minute, minuteBus, base);
+  lsb[900] = msb[900] = 0;
+  grays(minute, minuteBus, lsb, msb);
+
+  for (unsigned x = 0; x < 4; ++x) {
+    const auto a = pixelDrives(fullBus, x, 8), b = pixelDrives(minuteBus, x, 8);
+    assert(a.size() == 3 && b.size() == 3);
+    assert(a[1] == b[1] && a[2] == b[2]);
+    // First all the way to the opposite, then all the way back.
+    assert(std::accumulate(b[0].begin(), b[0].end(), 0) == (x == 3 ? 25 : -25));
+    assert(std::accumulate(b[1].begin(), b[1].end(), 0) == (x == 3 ? -25 : 25));
+    if (x == 3) continue;  // resting white gets its usual frame in the gray pass
+    for (const auto& pass : pixelDrives(minuteBus, x, 9))
+      for (int8_t f : pass) assert(f == 0);
+  }
+  free(full._grayBase);
+  free(minute._grayBase);
+}
+
 static void testDeferredGrayBase() {
   Uc8179Driver blocking, deferred;
   EpdBus first, second;
@@ -2644,6 +2695,7 @@ int main(int argc, char** argv) {
   }
   BoardConfig::ACTIVE.board = BoardConfig::Board::XteinkX4Pro;
   testUc8179Progress();
+  testUc8179ClockSteps();
   testDeferredGrayBase();
   testDeferredGrayFacadeUsesCurrentDrawFrame();
   testGrayscaleWindowBounds();
