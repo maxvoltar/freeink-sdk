@@ -848,6 +848,109 @@ static void testUc8179HeldGray() {
   std::puts("UC8179 held gray pass drives only changed pixels");
 }
 
+// A flat gray area on a book page: one tone, that of a held frame's light gray, whatever
+// was there before, and no drive while it stays. Checked with the drive of every pixel.
+static void testUc8179FlatGray() {
+  Uc8179Driver d;
+  freeink::EpdBus bus;
+  d.begin(bus);
+  d.setReaderRefresh(true);
+  const bool pro = BoardConfig::isX4Pro();
+  assert(d.grayscaleCapabilities().flatGray == pro);
+  assert(!d.grayscaleCapabilities(GrayscaleMode::Held).flatGray);
+  d.setReaderRefresh(false);
+  assert(!d.grayscaleCapabilities().flatGray);
+  d.setReaderRefresh(true);
+  if (!pro) {
+    free(d._grayBase);
+    return;
+  }
+  const auto net = [](const std::vector<int8_t>& frames) {
+    int sum = 0;
+    for (int8_t f : frames) sum += f;
+    return sum;
+  };
+  // Row 8, one letter a pixel: B black, W white, F flat, E edge.
+  const auto page = [&](const char* tones, RefreshMode mode = RefreshMode::Fast) {
+    Bytes base(48000, 0xFF), lsb(48000, 0), msb(48000, 0);
+    for (unsigned x = 0; tones[x]; ++x) {
+      const auto bit = static_cast<uint8_t>(0x80 >> (x % 8));
+      if (tones[x] != 'W') base[800 + x / 8] &= static_cast<uint8_t>(~bit);
+      if (tones[x] == 'F') lsb[800 + x / 8] |= bit;
+      if (tones[x] == 'E') msb[800 + x / 8] |= bit;
+    }
+    bus.clear();
+    d.beginGrayscale(bus, base.data(), GrayscaleMode::Overlay, mode, false);
+    d.writeGrayscalePlaneStrip(bus, GrayPlane::Lsb, lsb.data(), 0, 480);
+    d.writeGrayscalePlaneStrip(bus, GrayPlane::Msb, msb.data(), 0, 480);
+    d.displayGray(bus, base.data(), false, nullptr, false);
+    assert(d._textAa.onPanel());
+  };
+  const auto passes = [&] { return pixelDrives(bus, 0, 8).size(); };
+  const auto dose = [&](unsigned x, unsigned pass) { return net(pixelDrives(bus, x, 8)[pass]); };
+  const auto still = [&](unsigned x) {
+    for (const auto& pass : pixelDrives(bus, x, 8))
+      for (int8_t f : pass) assert(f == 0);
+  };
+
+  page("BFFWE", RefreshMode::Full);  // a clean frame, the page, the lift
+  assert(passes() == 3 && dose(1, 1) > 0 && dose(1, 2) == -3 && dose(0, 2) == 0 && dose(3, 2) == 0 && dose(4, 2) == 0);
+  // The bar grows: what stays gray rests, and one waveform is enough.
+  page("BBFWE");
+  assert(passes() == 1 && dose(1, 0) == 18);
+  still(2);
+  // A page back: black to flat, lifted once. The rest of the bar still rests.
+  page("BFFWE");
+  assert(passes() == 2 && dose(1, 0) == 18 && dose(1, 1) == -3 && dose(3, 1) == 0);
+  still(2);
+  page("BFFFW");  // from white
+  assert(passes() == 2 && dose(3, 0) == 18 && dose(3, 1) == -3);
+  still(2);
+  // Every fourth page: held white gets its two frames in the second pass, flat gray none.
+  page("BFFFW");
+  assert(passes() == 2 && dose(700, 0) == 0 && dose(700, 1) == -2 && dose(0, 0) == 18 && dose(0, 1) == 0);
+  still(2);
+  assert(pixelDrives(bus, 700, 8)[1].size() == 7);
+  // The clean pass makes it again; the page after it is a periodic one.
+  page("BFFFW", RefreshMode::Half);
+  assert(passes() == 2 && dose(2, 1) == -3);
+  page("BFFFW");
+  assert(passes() == 2 && dose(700, 1) == -2);
+  still(2);
+  // Flat to white and flat to an edge are ordinary changes.
+  page("BWFEW");
+  assert(passes() == 1 && dose(1, 0) == -18 && dose(3, 0) == 4);
+  still(2);
+
+  // A menu over the page: black ink in its frame where the bar is, and one light gray of its
+  // own. Closing it leaves both as they are, for they have the same tone.
+  Bytes p0(48000, 0xFF), p1(48000, 0xFF);
+  p0[800] = 0x8F & 0x0F;  // x 0..3 ink
+  p1[800] = 0x0F;
+  p0[1200] = 0x00;  // light, elsewhere
+  d.setReaderRefresh(false);
+  bus.clear();
+  d.beginGrayscale(bus, p1.data(), GrayscaleMode::Held, RefreshMode::Fast, false);
+  d.copyGrayscaleLsb(bus, p0.data());
+  d.copyGrayscaleMsb(bus, p1.data());
+  d.displayGray(bus, p1.data(), false, nullptr, true);
+  d.setReaderRefresh(true);
+  Bytes base(48000, 0xFF), lsb(48000, 0), msb(48000, 0);
+  base[800] = 0x1F;
+  lsb[800] = 0x20;  // x 2 is flat again
+  base[1200] = 0;
+  lsb[1200] = 0xFF;
+  bus.clear();
+  d.beginGrayscale(bus, base.data(), GrayscaleMode::Overlay, RefreshMode::Fast, false);
+  d.writeGrayscalePlaneStrip(bus, GrayPlane::Lsb, lsb.data(), 0, 480);
+  d.writeGrayscalePlaneStrip(bus, GrayPlane::Msb, msb.data(), 0, 480);
+  d.displayGray(bus, base.data(), false, nullptr, false);
+  for (const auto& pass : pixelDrives(bus, 3, 12)) for (int8_t f : pass) assert(f == 0);
+  if (d._textAa.hasNewFlat()) assert(passes() == 2);
+  free(d._grayBase);
+  std::puts("UC8179 flat gray on a book page: one tone, no drive while it stays");
+}
+
 // The same promises on the UC8279, whose rows are 7 bytes a group, run forward and
 // start at gate 120.
 static void testUc8279HeldGray() {
@@ -1744,7 +1847,7 @@ static void testOnePassText() {
   Bytes base(48000, 0xff), lsb(48000, 0), msb(48000, 0);
   base[0] = 0x7f;
   lsb[0] = 0x40;
-  msb[0] = 0x20;
+  msb[0] = 0x60;  // x 1 dark, x 2 light
   d.display(bus, base.data(), nullptr, RefreshMode::Full, false);
   const auto imageEncoding = d.grayscaleCapabilities(GrayscaleMode::Absolute).encoding;
   d.setReaderRefresh(true);
@@ -2779,6 +2882,7 @@ int main(int argc, char** argv) {
     testUc8179ClearsRecentInk();
     testUc8179DeferredTextRestore();
     testUc8179HeldGray();
+    testUc8179FlatGray();
       testAbandonedHeldGray<Uc8179Driver>();
     testStockTextPolicy<Uc8179Driver>();
     for (uint8_t id : {0x02, 0x68}) {

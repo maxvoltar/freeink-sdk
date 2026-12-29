@@ -80,9 +80,10 @@ public:
   // Sized to the panel: one 1bpp plane is widthBytes x height bytes; the
   // helper holds 15 of them (three planes, an ink plane, a byte per pixel, the
   // hot mask, and the shown page's white and black for non-Normal passes).
-  void allocate(bool enabled, uint16_t widthBytes, uint16_t height) {
+  // `flatGray` adds a plane for flat gray areas, see liftRow().
+  void allocate(bool enabled, uint16_t widthBytes, uint16_t height, bool flatGray = false) {
     const uint32_t size = static_cast<uint32_t>(widthBytes) * height;
-    if (size != _size) {
+    if (size != _size || flatGray != _flatGray) {
       free(_storage);
       _storage = nullptr;
     }
@@ -90,10 +91,11 @@ public:
     _h = height;
     _size = size;
     _enabled = enabled && size != 0;
+    _flatGray = flatGray;
 #if defined(BOARD_HAS_PSRAM)
     if (_enabled && !_storage)
       _storage = static_cast<uint8_t *>(
-          heap_caps_malloc(size * PLANES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+          heap_caps_malloc(size * (PLANES + (flatGray ? 1 : 0)), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
 #endif
     invalidate();
   }
@@ -104,6 +106,21 @@ public:
   void setHoldGray(bool on) {
     _holdGray = on;
     invalidate();
+  }
+  // The composed page needs a second pass after its waveform: to lift flat gray that
+  // is new, or, on a Periodic page with flat gray, to give held white its two frames.
+  // Flat gray that stays must get no drive, and a one-pass page has no table left for it.
+  bool hasFlat() const { return _hasFlat; }
+  bool hasNewFlat() const { return _newFlat; }
+  // One row of that pass, for tables selected by (old, new): (0,1) = new flat gray,
+  // now black, (1,1) = held white if `topUp`, (0,0) = not driven.
+  void liftRow(uint32_t at, bool topUp, uint8_t* old, uint8_t* now) const {
+    for (uint32_t i = at; i < at + _wb; ++i) {
+      const uint8_t held = static_cast<uint8_t>(high()[i] & ~low()[i]);
+      const uint8_t white = topUp ? static_cast<uint8_t>(held & _storage[_size * 13 + i]) : 0;
+      *old++ = white;
+      *now++ = static_cast<uint8_t>(white | (_storage[_size * PLANES + i] & ~(high()[i] | low()[i])));
+    }
   }
   bool holdsGray() const { return _holdGray; }
   // HoldBlack passes also hold a pixel that stays gray.
@@ -119,6 +136,7 @@ public:
   const uint8_t *ink() const { return _storage + _size * 3; }
   void invalidate() {
     _active = _onPanel = _history = _chargeValid = _paged = _pageValid = _softHeld = false;
+    _flatValid = _hasFlat = _newFlat = false;
     _window = {};
     _median = 0;
     _rows[0] = _rows[1] = 0;
@@ -128,8 +146,16 @@ public:
   // the soft edges of the last page that are still there. The next text page then
   // holds what stays, as it does after a page. `overPage`: the frame was drawn over one.
   void recordFrame(const uint8_t* plane0, const uint8_t* plane1, const uint8_t* soft, bool overPage) {
+    const bool flatShown = _flatValid;
     invalidate();
     if (!ready() || _holdGray) return;
+    if (_flatGray) {
+      // The page's flat gray where it is still there, and the frame's own light gray: one tone.
+      uint8_t* const flat = _storage + _size * PLANES;
+      for (uint32_t i = 0; i < _size; ++i)
+        flat[i] = static_cast<uint8_t>((flatShown ? flat[i] & soft[i] : 0) | (~plane0[i] & plane1[i]));
+      _flatValid = true;
+    }
     uint8_t* const ink = _storage + _size * 3;
     uint8_t* const pageWhite = _storage + _size * 13;
     uint8_t* const pageBlack = _storage + _size * 14;
@@ -350,20 +376,37 @@ private:
     const bool holdBlack = _history && _pageValid && pass == TextPass::HoldBlack;
     const bool useHot = _chargeValid && pass == TextPass::HoldBlack;
     const bool holdGray = holdBlack && (_passHoldsGray || _softHeld);
+    uint8_t* const flatPlane = _flatGray ? _storage + _size * PLANES : nullptr;
+    const bool holdFlat = _history && _flatValid && pass != TextPass::Clean;
+    _hasFlat = _newFlat = false;
     for (uint32_t i = 0; i < _size; ++i) {
+      // Flat gray (mask 10) is made as black, then lifted by a second pass.
+      uint8_t flat = 0, flatHold = 0;
+      if (flatPlane) {
+        flat = static_cast<uint8_t>(lo[i] & ~hi[i]);
+        if (flat) {
+          lo[i] = static_cast<uint8_t>(lo[i] & ~flat);
+          _storage[i] = static_cast<uint8_t>(_storage[i] & ~flat);
+          flatHold = holdFlat ? static_cast<uint8_t>(flat & flatPlane[i]) : 0;
+          _hasFlat = true;
+          _newFlat |= flatHold != flat;
+        }
+        flatPlane[i] = flat;
+      }
       const uint8_t gray = lo[i] | hi[i];
       const uint8_t white = static_cast<uint8_t>(_storage[i] & ~gray);
       const uint8_t black = static_cast<uint8_t>(~(_storage[i] | gray));
       uint8_t hold = holdWhite ? static_cast<uint8_t>(white & ~ink[i]) : 0;
       if (useHot) hold &= static_cast<uint8_t>(~hot[i]);
-      const uint8_t blackHold = holdBlack ? static_cast<uint8_t>(black & pageBlack[i]) : 0;
+      const uint8_t blackHold = holdBlack ? static_cast<uint8_t>(black & ~flat & pageBlack[i]) : 0;
       // The shown page's gray is what was neither white nor black.
       const uint8_t grayHold = holdGray ? static_cast<uint8_t>(gray & ~(pageWhite[i] | pageBlack[i])) : 0;
       lo[i] = static_cast<uint8_t>((gray & ~grayHold) | (white & ~hold));
-      hi[i] = static_cast<uint8_t>(white | blackHold | grayHold);
+      hi[i] = static_cast<uint8_t>(white | blackHold | grayHold | flatHold);
       pageWhite[i] = white;
-      pageBlack[i] = black;
+      pageBlack[i] = static_cast<uint8_t>(black & ~flat);
     }
+    _flatValid = flatPlane != nullptr;
     _paged = true;
     _softHeld = false;
     return true;
@@ -419,6 +462,7 @@ private:
        _chargeValid = false, _failed = false, _holdGray = false,
        _paged = false, _pageValid = false, _passHoldsGray = false,
        _overPage = false,
+       _flatGray = false, _flatValid = false, _hasFlat = false, _newFlat = false,
        _softHeld = false;  // recordFrame(): the next page keeps the soft edges
 };
 } // namespace freeink

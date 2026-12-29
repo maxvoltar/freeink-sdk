@@ -103,7 +103,7 @@ class Uc8179Driver : public PanelDriver {
   void preconditionGrayscale(EpdBus& bus, uint16_t x, uint16_t y, uint16_t w, uint16_t h) override;
   GrayscaleCapabilities grayscaleCapabilities(GrayscaleMode mode = GrayscaleMode::Overlay) const override {
     if (mode == GrayscaleMode::Overlay && _readerRefresh && _textAa.ready())
-      return {GrayscaleEncoding::OverlayMasks, GrayscaleBase::Combined, true, false, false};
+      return {GrayscaleEncoding::OverlayMasks, GrayscaleBase::Combined, true, false, false, _flatGray};
     if (mode == GrayscaleMode::Absolute || mode == GrayscaleMode::Direct)
       return {GrayscaleEncoding::AbsolutePlanes,
               mode == GrayscaleMode::Direct ? GrayscaleBase::Combined : GrayscaleBase::Separate, false, false, false};
@@ -131,6 +131,8 @@ class Uc8179Driver : public PanelDriver {
   // X4 Pro / X4C: registers, VCOM and one-pass text policy of stock firmware
   // 26120701. The C3 X4 keeps the older stock behaviour.
   bool _s3Stock = false;
+  // Text pages may have flat gray areas (GrayscaleCapabilities::flatGray). X4 Pro only.
+  bool _flatGray = false;
   // VCOM_DC (0x82) holds the default 0x14 written at power-on; a text page
   // that writes its own value clears this so the next refresh restores it.
   bool _vcomDefault = false;
@@ -208,6 +210,8 @@ class Uc8179Driver : public PanelDriver {
   void displayHeldGray(EpdBus& bus, bool turnOff);
   // One waveform of a held pass over the planes just streamed.
   void runHeldPass(EpdBus& bus, const uint8_t (*tables)[43], const char* tag);
+  // The second pass of a text page with flat gray, see X4ProTextAa::liftRow().
+  void liftFlatGray(EpdBus& bus, bool topUp);
 #endif
 
   bool _isScreenOn = false;

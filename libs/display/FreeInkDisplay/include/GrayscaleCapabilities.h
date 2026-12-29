@@ -26,6 +26,9 @@ struct GrayscaleCapabilities {
   bool asyncBase = false;
   // Plane staging touches no SPI and is safe during a pending B/W waveform.
   bool stagingWhileBusy = false;
+  // Overlay masks may hold 10: a flat light gray for areas, in the tone of Held
+  // frames. Light (01) is for the edges of letters. The base must be black there.
+  bool flatGray = false;
 
   constexpr bool supported() const { return encoding != GrayscaleEncoding::Unsupported; }
 };

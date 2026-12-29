@@ -159,6 +159,15 @@ const uint8_t kHeldLift[5][43] = {
     {0x23, 0x20, 0x02, 0x02, 0x02, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01},
     {0x24, 0x00, 0x02, 0x03, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01},
 };
+// Second pass of a text page: (0,1) = new flat gray, lifted from black as in kHeldLift,
+// (1,1) = held white with the two frames of a periodic page. The rest is not driven.
+const uint8_t kFlatLift[5][43] = {
+    {0x20, 0x00, 0x02, 0x03, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01},
+    {0x21, 0x80, 0x02, 0x03, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01},
+    {0x22, 0x20, 0x02, 0x03, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01},
+    {0x23, 0x00, 0x02, 0x03, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01},
+    {0x24, 0x00, 0x02, 0x03, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01},
+};
 #endif
 }  // namespace
 
@@ -335,7 +344,10 @@ void Uc8179Driver::powerOn(EpdBus& bus, const char* tag) {
 
 void Uc8179Driver::begin(EpdBus& bus) {
   _s3Stock = BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro || BoardConfig::isX4Classic();
-  _textAa.allocate(_s3Stock, _wb, _h);
+#if FREEINK_DEVICE_X4PRO
+  _flatGray = BoardConfig::isX4Pro();
+#endif
+  _textAa.allocate(_s3Stock, _wb, _h, _flatGray);
   _textPolicy.reset();
   _directGrayOnPanel = false;
   _directBaseValid = false;
@@ -918,6 +930,13 @@ void Uc8179Driver::displayTextPage(EpdBus& bus, bool turnOff) {
     _needFullClear = true;
     return;
   }
+  bool topUp = false;  // held white gets its two frames in the second pass
+#if FREEINK_DEVICE_X4PRO
+  if (page == Page::Periodic && _textAa.hasFlat()) {
+    topUp = true;
+    waveform = &kProNormal;  // the same, but for held white
+  }
+#endif
   bus.waitBusy("8179 text ready");
   streamPlane(bus, CMD_DTM1, _textAa.low());
   streamPlane(bus, CMD_DTM2, _textAa.high());
@@ -959,8 +978,11 @@ void Uc8179Driver::displayTextPage(EpdBus& bus, bool turnOff) {
   _bwPlanesSynced = false;
   _redriveAfterGray = true;
   // Like stock, return while the waveform runs; displayFinish() waits it out.
-  // A page that powers the panel off stays blocking.
+  // A page that powers the panel off, or lifts flat gray, stays blocking.
   _pendingText = true;
+#if FREEINK_DEVICE_X4PRO
+  if (topUp || _textAa.hasNewFlat()) liftFlatGray(bus, topUp);
+#endif
   if (turnOff) {
     finishTextPage(bus);
     bus.cmd(CMD_POWER_OFF);
@@ -968,6 +990,25 @@ void Uc8179Driver::displayTextPage(EpdBus& bus, bool turnOff) {
     _isScreenOn = false;
   }
 }
+
+#if FREEINK_DEVICE_X4PRO
+void Uc8179Driver::liftFlatGray(EpdBus& bus, bool topUp) {
+  finishTextPage(bus);
+  if (!_textAa.onPanel()) return;  // the page did not finish
+  uint8_t old[128], now[128];
+  for (const uint8_t ramCmd : {CMD_DTM1, CMD_DTM2}) {
+    bus.cmd(ramCmd);
+    auto txn = bus.beginTxn();
+    for (int y = static_cast<int>(_h) - 1; y >= 0; y--) {
+      _textAa.liftRow(static_cast<uint32_t>(y) * _wb, topUp, old, now);
+      txn.writeBytes(ramCmd == CMD_DTM1 ? old : now, _wb);
+    }
+    memset(old, 0, _wb);  // the gates below the panel are not driven
+    for (uint16_t y = _h; y < _tresH; y++) txn.writeBytes(old, _wb);
+  }
+  runHeldPass(bus, kFlatLift, " 8179_flat_lift_DRF");
+}
+#endif
 
 void Uc8179Driver::finishTextPage(EpdBus& bus) {
   if (!_pendingText) return;
