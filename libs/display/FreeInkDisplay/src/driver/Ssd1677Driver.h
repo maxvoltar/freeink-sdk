@@ -157,7 +157,7 @@ class Ssd1677Driver : public PanelDriver {
   bool displayRetainedGrayscaleOverlay(EpdBus& bus, const uint8_t* fb, uint16_t x, uint16_t y,
                                        uint16_t w, uint16_t h) override;
 
-#if FREEINK_DEVICE_STICKY
+#if FREEINK_SSD_HELD_GRAY
   int grayChangePercent(const uint8_t* lsb, const uint8_t* msb) override;
 #endif
 
@@ -171,9 +171,9 @@ class Ssd1677Driver : public PanelDriver {
   // as zero, so that code drives nothing.
   void loadLut(EpdBus& bus, const unsigned char* data, int silentRow);
   X4ProTextAa _textAa;
-  // For GrayscaleMode::Held. Sticky only.
+  // For GrayscaleMode::Held (FREEINK_SSD_HELD_GRAY).
   X4ProHeldGray _held;
-#if FREEINK_DEVICE_STICKY
+#if FREEINK_SSD_HELD_GRAY
   // Load _held from whatever last reached the glass, if known.
   bool loadShownTones();
   void displayHeldGray(EpdBus& bus, bool turnOff);
@@ -212,6 +212,7 @@ class Ssd1677Driver : public PanelDriver {
   void writeGrayRam(EpdBus& bus, uint8_t command, const uint8_t* data, uint16_t len);
   void initController(EpdBus& bus);
   void setRamArea(EpdBus& bus, uint16_t x, uint16_t y, uint16_t w, uint16_t h);
+  void writeHeldOld(EpdBus& bus, const uint8_t* fb);
   void writeRam(EpdBus& bus, uint8_t ramCmd, const uint8_t* data, uint32_t size);
   // async: fire MASTER_ACTIVATION and return without waiting on BUSY.
   void refresh(EpdBus& bus, RefreshMode mode, bool turnOff, bool async = false, bool grayRecovery = false);

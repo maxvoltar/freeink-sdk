@@ -179,7 +179,7 @@ void Ssd2677Driver::begin(EpdBus& bus) {
   initPanel(bus);
   const PanelGeometry g = geometry();
   _textAa.allocate(true, g.widthBytes, g.height);
-  _held.allocate(isSticky(), g.widthBytes, g.height);
+  _held.allocate(FREEINK_SSD_HELD_GRAY, g.widthBytes, g.height);
 
   _needsInitialFull = true;
   _glassUnknown = true;
@@ -270,6 +270,7 @@ void Ssd2677Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev,
   const bool keepPower = mode == RefreshMode::Fast && !redraw;
   refreshWith(bus, mode == RefreshMode::Fast ? fastLut : lut_picco_se0400_full, !keepPower);
   if (_old) memcpy(_old, fb, size);  // new becomes old for the next frame
+  if (_held.ready()) _held.showsFrame(fb);
   _needsInitialFull = false;
 }
 
@@ -423,14 +424,14 @@ bool Ssd2677Driver::displayGrayscaleWindow(EpdBus& bus, const uint8_t* fb, uint1
   return _textAa.onPanel();
 }
 
-#if FREEINK_DEVICE_STICKY
+#if FREEINK_SSD_HELD_GRAY
 namespace {
 // First waveform of a held pass, from the reader table: the same frames to black
 // and to white, but a pixel that keeps its tone gets none. Tables 1..4 are
 // (old, new) as in X4ProHeldGray::Bits::Base0/Base1: one ink tone to another,
 // to white, white to ink, not driven.
 // wipe: all white drive ends before any black starts, and table 1 gets both.
-const unsigned char* stickyHeldBase(bool wipe) {
+const unsigned char* heldBase(bool wipe) {
   static uint8_t lut[LUT_LEN];  // too large for the stack
   constexpr unsigned TABLE = 88, GROUP = 11;
   const auto levels = [&](unsigned table, unsigned group, uint8_t first, uint8_t second) {
@@ -456,6 +457,7 @@ const unsigned char* stickyHeldBase(bool wipe) {
 bool Ssd2677Driver::loadShownTones() {
   if (!_held.ready() || _needsInitialFull) return false;
   if (!_held.known() && _textAa.onPanel() && !_textAa.active()) _held.showsPage(_textAa);
+  if (!_held.known() && _grayPending && _old && _lsb && !_textAa.active()) _held.showsOverlay(_old, _lsb);
   return _held.known();
 }
 
@@ -474,8 +476,8 @@ void Ssd2677Driver::displayHeldGray(EpdBus& bus, bool turnOff) {
     uint8_t high[128], low[128], packed[256];
     bus.cmd(CMD_DATA);
     auto txn = bus.beginTxn();
-    for (uint16_t r = g.height; r-- > 0;) {  // bottom to top, see sendPacked()
-      const uint32_t at = static_cast<uint32_t>(r) * g.widthBytes;
+    for (uint16_t r = 0; r < g.height; ++r) {  // the Sticky's go bottom to top, see sendPacked()
+      const uint32_t at = static_cast<uint32_t>(isSticky() ? g.height - 1 - r : r) * g.widthBytes;
       _held.row(hi, at, high);
       _held.row(lo, at, low);
       for (uint16_t x = 0; x < g.widthBytes; ++x) packPixels(high[x], low[x], &packed[x * 2]);
@@ -485,23 +487,24 @@ void Ssd2677Driver::displayHeldGray(EpdBus& bus, bool turnOff) {
 
   const auto changes = _held.changes();
   if (changes.any) {
+    if (!isSticky()) powerOn(bus);  // as for a text page
     // As for a text page: reset + init clears a latched OTP waveform.
     if (_latchedWaveform != 0 && _latchedWaveform != LATCH_REINIT) initPanel(bus);
     send(Bits::Base0, Bits::Base1);
-    refreshWith(bus, stickyHeldBase(changes.wipe || changes.dots), false);
+    refreshWith(bus, heldBase(changes.wipe || changes.dots), false);
     bool shown = !bus.isBusy();
     if (shown && changes.grays) {
       send(Bits::Light, Bits::Dark);
       refreshWith(bus, kStickyAaLut, false);
       shown = !bus.isBusy();
     }
-    _latchedWaveform = LATCH_REINIT;
+    if (isSticky()) _latchedWaveform = LATCH_REINIT;
     _imageRetained = _absoluteGray = _grayMaskReady = _grayPending = false;
     if (!shown) {
       _held.forget();
       _textAa.invalidate();
       _needsInitialFull = true;
-      if (turnOff) powerOffBetweenFrames(bus);
+      if (turnOff || !isSticky()) powerOffBetweenFrames(bus);
       return;
     }
     _held.commit(_textAa);
@@ -513,7 +516,8 @@ void Ssd2677Driver::displayHeldGray(EpdBus& bus, bool turnOff) {
       _needsInitialFull = true;
     }
   }
-  if (turnOff) powerOffBetweenFrames(bus);
+  // Stock powers the Picco off after every redraw.
+  if (turnOff || !isSticky()) powerOffBetweenFrames(bus);
 }
 #endif
 
@@ -521,7 +525,7 @@ void Ssd2677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, co
                                 bool factoryMode) {
   (void)lut;
   (void)factoryMode;
-#if FREEINK_DEVICE_STICKY
+#if FREEINK_SSD_HELD_GRAY
   if (_held.active()) {
     displayHeldGray(bus, turnOff);
     return;

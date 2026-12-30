@@ -86,6 +86,10 @@ class PaperMonoDriver final : public PanelDriver {
   // re-blacken the unchanged background every update. See the comment there.
   void setBackgroundHint(bool darkBackground) override { _darkBackground = darkBackground; }
 
+  // Outside book pages a fast gray frame drives only the pixels whose tone changes. A
+  // page drives all its ink, which on a menu would blink with every tap.
+  void setReaderRefresh(bool reading) override { _readerRefresh = reading; }
+
   void setGrayParams(const PaperMonoGrayParams& params);
   void abortGray() { abortPostRefresh(); }
   void resetGray();
@@ -140,11 +144,13 @@ class PaperMonoDriver final : public PanelDriver {
   uint8_t _bootCleanPaints = 0;
   bool _lastBwValid = false;
   bool _preparingGray = false;
+  bool _readerRefresh = false;
   bool _panelHasGray = false;
   bool _grayLsbReady = false;
   bool _grayMsbReady = false;
   bool _pendingTri = false;
   bool _pendingCorrective = false;
+  bool _pendingFast = false;
   bool _displayCommitted = false;
   bool _controllerPowered = false;
   bool _windowBaselineValid = false;

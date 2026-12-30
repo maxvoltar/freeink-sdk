@@ -407,6 +407,12 @@ void Uc8279cA4Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, const Grays
   if (!_overlayPass) return;  // absolute planes carry every pixel: no base pass
   // Gray3 sends the base with its grays in one refresh: stash it undisplayed.
   if (!fb) return;
+  // A menu over a B/W screen: that screen is known, so only what differs from it is
+  // driven, without the refresh of the base that a book page takes (displayGray()).
+  if (!_readerRefresh && fallback == RefreshMode::Fast && _grayBase && !_gray3HistoryValid && !_redriveAfterGray &&
+      !_firstRefreshPending && !_basePending && allocateGray3()) {
+    startGray3History();
+  }
   if (!_grayBase) _grayBase = allocateGrayBuffer();
   if (!_grayBase) {
     // No stash buffer: show the B/W frame now so the page still reaches the panel.
@@ -449,23 +455,32 @@ bool Uc8279cA4Driver::allocateGray3() {
   return _gray3White && _gray3Middle && _gray3Code;
 }
 
+void Uc8279cA4Driver::startGray3History() {
+  const size_t n = static_cast<size_t>(_widthBytes) * _height;
+  memcpy(_gray3White, _grayBase, n);
+  memset(_gray3Middle, 0, n);
+  if (_gray3Light) memset(_gray3Light, 0, n);
+  _gray3HistoryValid = true;
+}
+
 // Gray3 page: _grayBase (white / black) with the gray mask (_grayMsb) on top.
 // Each pixel's code comes from its new level and the level already on the
 // panel (stock V1.0.3's codes): unchanged white and gray pixels hold, black is
-// always re-driven, a pixel turning white is cleared, a new gray pixel takes
-// the gray record. With twoGrays, _grayLsb marks the darker gray pixels: the
+// always re-driven (with holdBlack it holds too), a pixel turning white is
+// cleared, a new gray pixel takes the gray record. With twoGrays, _grayLsb marks the darker gray pixels: the
 // gray record leaves every new gray pixel at that level, and the pixels of the
 // lighter level are lightened further by a second refresh (code 01). The codes
 // are worked out a row at a time on the stack: the DTM1 plane goes straight to
 // the bus and the DTM2 planes wait in _gray3Code and _gray3Lighten. The same
 // pass records the page as the new Gray3 history.
-void Uc8279cA4Driver::writeGray3Page(EpdBus& bus, const bool inverted, const bool twoGrays, Gray3Use& use) {
+void Uc8279cA4Driver::writeGray3Page(EpdBus& bus, const bool inverted, const bool twoGrays, const bool holdBlack,
+                                      Gray3Use& use) {
   constexpr uint16_t MAX_ROW = 96;
   const uint16_t w = _widthBytes < MAX_ROW ? _widthBytes : MAX_ROW;
   uint8_t base[MAX_ROW], gray[MAX_ROW], wasWhite[MAX_ROW], wasGray[MAX_ROW];
   uint8_t dark[MAX_ROW], wasLight[MAX_ROW] = {}, lighten[MAX_ROW];
   uint8_t hi[MAX_ROW], lo[MAX_ROW];
-  uint8_t anyBlack = 0, anyWhiteClear = 0, anyLighten = 0;
+  uint8_t anyBlack = 0, anyWhiteClear = 0, anyGray = 0, anyLighten = 0;
   bus.cmd(CMD_DTM1);
   auto txn = bus.beginTxn();
   size_t out = 0;
@@ -490,10 +505,12 @@ void Uc8279cA4Driver::writeGray3Page(EpdBus& bus, const bool inverted, const boo
       wasLight[xb] = light;
       const auto whiteClear = static_cast<uint8_t>(white & ~wasWhite[xb]);
       // 10 black, 01 gray, 11 white-clear, 00 hold. DTM1 = bit 1.
-      hi[xb] = static_cast<uint8_t>(whiteClear | black);
+      const auto drive = static_cast<uint8_t>(holdBlack ? black & (wasWhite[xb] | wasGray[xb]) : black);
+      hi[xb] = static_cast<uint8_t>(whiteClear | drive);
       lo[xb] = static_cast<uint8_t>(whiteClear | newGray);
       anyBlack |= static_cast<uint8_t>(hi[xb] & ~lo[xb]);
       anyWhiteClear |= static_cast<uint8_t>(hi[xb] & lo[xb]);
+      anyGray |= newGray;
       wasWhite[xb] = white;
     }
     txn.writeBytes(hi, w);
@@ -507,6 +524,7 @@ void Uc8279cA4Driver::writeGray3Page(EpdBus& bus, const bool inverted, const boo
   for (uint16_t y = 0; y < PADDING_ROWS; ++y) txn.writeBytes(hi, w);
   use.black = anyBlack != 0;
   use.whiteClear = anyWhiteClear != 0;
+  use.gray = anyGray != 0;
   use.lighten = anyLighten != 0;
 }
 
@@ -557,7 +575,7 @@ void Uc8279cA4Driver::loadGray3LightenLut(EpdBus& bus) {
   }
 }
 
-void Uc8279cA4Driver::showGray3(EpdBus& bus, const bool inverted, const bool twoGrays) {
+void Uc8279cA4Driver::showGray3(EpdBus& bus, const bool inverted, const bool twoGrays, const bool holdBlack) {
   if (!_gray3Session) {
     hardwareReset(bus);
     initController(bus, Session::Gray3);
@@ -565,13 +583,15 @@ void Uc8279cA4Driver::showGray3(EpdBus& bus, const bool inverted, const bool two
     ensurePowerOn(bus);
   }
   Gray3Use use;
-  writeGray3Page(bus, inverted, twoGrays, use);
+  writeGray3Page(bus, inverted, twoGrays, holdBlack, use);
   sendGray3Plane(bus, false, _gray3Code);
   const uint8_t interval = 0x00;
   bus.cmdData(CMD_VCOM_DATA_INTERVAL, &interval, 1);
-  loadGray3Lut(bus, use.black, use.whiteClear);
-  // The idle hook runs during this refresh; the short one below is a plain wait.
-  refresh(bus, nullptr, /*runIdleHook=*/true);
+  if (!holdBlack || use.black || use.whiteClear || use.gray) {
+    loadGray3Lut(bus, use.black, use.whiteClear);
+    // The idle hook runs during this refresh; the short one below is a plain wait.
+    refresh(bus, nullptr, /*runIdleHook=*/true);
+  }
   if (use.lighten) {
     fillControllerRam(bus, CMD_DTM1, 0x00);
     sendGray3Plane(bus, false, _gray3Lighten);
@@ -582,7 +602,7 @@ void Uc8279cA4Driver::showGray3(EpdBus& bus, const bool inverted, const bool two
   _gray3Session = true;
   _firstRefreshPending = false;
   _redriveAfterGray = true;
-  _uiShown = false;
+  _uiShown = !_readerRefresh;
 }
 
 bool Uc8279cA4Driver::displayGrayscaleWindow(EpdBus& bus, const uint8_t* fb, const uint16_t x, const uint16_t y,
@@ -679,20 +699,18 @@ void Uc8279cA4Driver::displayGray(EpdBus& bus, const uint8_t* fb, const bool tur
       // displayBw(), not display(): the hook is still wanted for the Gray3 refresh below.
       if (_basePending) displayBw(bus, _grayBase, RefreshMode::Half);
       _cleanupPage = false;
-      memcpy(_gray3White, _grayBase, n);
-      memset(_gray3Middle, 0, n);
-      if (_gray3Light) memset(_gray3Light, 0, n);
-      _gray3HistoryValid = true;
+      startGray3History();
     }
     // Stock's periodic cleanup: the page with black and white swapped (grays
     // kept), then the page itself, both as Gray3 transitions.
     const bool cleanup = _cleanupPage;
-    if (cleanup) showGray3(bus, /*inverted=*/true, twoGrays);
-    showGray3(bus, /*inverted=*/false, twoGrays);
+    if (cleanup) showGray3(bus, /*inverted=*/true, twoGrays, /*holdBlack=*/false);
+    // A menu frame drives only what changes: re-driving its black would blink with every tap.
+    showGray3(bus, /*inverted=*/false, twoGrays, /*holdBlack=*/!cleanup && !_readerRefresh);
     // The cleanup drives the paper white around the ink while the ink is
     // drawn, and the page came out with lighter text than an ordinary page
     // turn on hardware. One more pass re-drives the black with the paper held.
-    if (cleanup) showGray3(bus, /*inverted=*/false, twoGrays);
+    if (cleanup) showGray3(bus, /*inverted=*/false, twoGrays, /*holdBlack=*/false);
     _basePending = false;
     _cleanupPage = false;
     return;

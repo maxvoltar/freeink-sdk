@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compile the SSD1677/SSD2677 drivers as Picco and Sticky builds and check each panel."""
+"""Compile the SSD1677/SSD2677 drivers as Picco, Sticky and Metalio E-Ink 4 builds and check each panel."""
 from pathlib import Path
 import os
 import shutil
@@ -103,6 +103,11 @@ with tempfile.TemporaryDirectory(prefix="freeink-picco-psram-test-") as director
     for panel in ("depg", "yrd"):
         subprocess.run([str(exe), panel, "textaa"], check=True)
     subprocess.run([str(exe), "se0400", "textaa"], check=True)
+    for panel in ("yrd", "depg", "opm", "se0400"):
+        subprocess.run([str(exe), panel, "held"], check=True)
+with tempfile.TemporaryDirectory(prefix="freeink-metalio-psram-test-") as directory:
+    exe = build("MetalioEInk4", "FREEINK_DEVICE_METALIO_EINK4", "test_metalio_held.cpp", directory, ("-DBOARD_HAS_PSRAM=1",))
+    subprocess.run([str(exe)], check=True)
 with tempfile.TemporaryDirectory(prefix="freeink-sticky-test-") as directory:
     exe = build("Sticky", "FREEINK_DEVICE_STICKY", "test_sticky_ssd2677.cpp", directory)
     subprocess.run([str(exe)], check=True)

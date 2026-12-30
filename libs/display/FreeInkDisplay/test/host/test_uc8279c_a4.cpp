@@ -205,6 +205,7 @@ int main(int argc, char** argv) {
   page[0] = 0b10001111;
   lsbMask[0] = 0b00100000;  // dark
   msbMask[0] = 0b00110000;  // dark | light
+  driver.setReaderRefresh(true);
   const auto gray3Page = [&](const uint8_t* base, RefreshMode fallback) {
     driver.beginGrayscale(bus, base, GrayscaleMode::Overlay, fallback, false);
     driver.writeGrayscalePlaneStrip(bus, GrayPlane::Lsb, lsbMask.data(), 0, 552);
@@ -455,6 +456,7 @@ int main(int argc, char** argv) {
   }
 
   {
+    driver.setReaderRefresh(false);
     // Deep sleep powers a held panel off.
     const auto offs = bus.powerOffs;
     driver.deepSleep(bus);
@@ -511,6 +513,59 @@ int main(int argc, char** argv) {
            "real sleep/wake must still establish an unknown-glass baseline");
   }
   {
+    // Menus in grays. Over a B/W screen: no refresh of the base, only what differs is driven.
+    const auto oldLsb = lsbMask, oldMsb = msbMask;
+    const std::vector<uint8_t> white(bytes, 0xff);
+    auto menu = white;
+    menu[0] = 0b10001111;
+    std::fill(lsbMask.begin(), lsbMask.end(), 0);
+    std::fill(msbMask.begin(), msbMask.end(), 0);
+    lsbMask[0] = 0b00100000;  // dark
+    msbMask[0] = 0b00110000;  // dark | light
+    driver.display(bus, white.data(), nullptr, RefreshMode::Fast, false);
+    driver.setOverlayFullTone(true);
+    auto before = bus.refreshes;
+    gray3Page(menu.data(), RefreshMode::Fast);
+    assert(bus.refreshes == before + 2 && "ink and grays, then the lighter gray");
+    assert(bus.oldAtPrevRefresh[physical0] == 0b01000000 && bus.newAtPrevRefresh[physical0] == 0b00110000);
+    assert(bus.oldAtRefresh[physical0] == 0 && bus.newAtRefresh[physical0] == 0b00010000);
+    // The same frame again reaches the panel not at all.
+    gray3Page(menu.data(), RefreshMode::Fast);
+    assert(bus.refreshes == before + 2);
+    // Dark to light is the second refresh alone.
+    lsbMask[0] = 0;
+    gray3Page(menu.data(), RefreshMode::Fast);
+    assert(bus.refreshes == before + 3 && bus.oldAtRefresh[physical0] == 0 && bus.newAtRefresh[physical0] == 0b00100000);
+    // Something else changes: black and grays that stay are held.
+    menu[1] = 0x7f;
+    before = bus.refreshes;
+    gray3Page(menu.data(), RefreshMode::Fast);
+    assert(bus.refreshes == before + 1 && bus.oldAtRefresh[physical0] == 0 && bus.newAtRefresh[physical0] == 0);
+    assert(bus.oldAtRefresh[physical0 + 1] == 0x80 && bus.newAtRefresh[physical0 + 1] == 0);
+    // A cleanup drives the black again after its inverted page.
+    before = bus.refreshes;
+    gray3Page(menu.data(), RefreshMode::Half);
+    assert(bus.refreshes >= before + 3 && bus.interval == 0x00);
+    // The book page under it is drawn as ever: all its black is driven.
+    driver.setOverlayFullTone(false);
+    driver.setReaderRefresh(true);
+    gray3Page(menu.data(), RefreshMode::Fast);
+    assert((bus.oldAtRefresh[physical0] & 0b01000000) && bus.oldAtRefresh[physical0 + 1] == 0x80);
+    // A menu over a book page without soft edges: the page counts as known too.
+    driver.display(bus, page.data(), nullptr, RefreshMode::Fast, false);
+    driver.setReaderRefresh(false);
+    driver.setOverlayFullTone(true);
+    lsbMask[0] = msbMask[0] = 0;
+    before = bus.refreshes;
+    gray3Page(page.data(), RefreshMode::Fast);
+    assert(bus.refreshes == before && "nothing differs from the page");
+    driver.setOverlayFullTone(false);
+    driver.display(bus, white.data(), nullptr, RefreshMode::Fast, false);
+    lsbMask = oldLsb;
+    msbMask = oldMsb;
+  }
+  {
+    driver.setReaderRefresh(true);
     // Gray3 codes against a per-pixel reference, over random page turns. Each
     // pixel has a level (0 white, 1 gray, 3 black); its code depends on the
     // level shown and the new one. The dark level (both masks) is not gray:

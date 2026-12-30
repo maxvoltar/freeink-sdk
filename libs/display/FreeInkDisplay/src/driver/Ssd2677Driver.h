@@ -83,7 +83,7 @@ class Ssd2677Driver : public PanelDriver {
   void cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) override;
   bool canUpdateGrayscaleWindow() const override { return _grayPending && _textAa.canUpdateWindow(); }
   bool displayGrayscaleWindow(EpdBus& bus, const uint8_t* fb, uint16_t x, uint16_t y, uint16_t w, uint16_t h) override;
-#if FREEINK_DEVICE_STICKY
+#if FREEINK_SSD_HELD_GRAY
   int grayChangePercent(const uint8_t* lsb, const uint8_t* msb) override;
 #endif
 #if FREEINK_DEVICE_PICCO
@@ -102,9 +102,9 @@ class Ssd2677Driver : public PanelDriver {
   void refreshWith(EpdBus& bus, const unsigned char* lut, bool turnOff);
 
   X4ProTextAa _textAa;
-  // For GrayscaleMode::Held. Sticky only.
+  // For GrayscaleMode::Held (FREEINK_SSD_HELD_GRAY).
   X4ProHeldGray _held;
-#if FREEINK_DEVICE_STICKY
+#if FREEINK_SSD_HELD_GRAY
   // Load _held from whatever last reached the glass, if known.
   bool loadShownTones();
   void displayHeldGray(EpdBus& bus, bool turnOff);

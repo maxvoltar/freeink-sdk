@@ -749,6 +749,7 @@ void PaperMonoDriver::stashTarget(const uint8_t* fb, RefreshMode mode) {
   memcpy(_pendingBw, fb, BUFFER_SIZE);
   _pendingTri = true;
   _pendingCorrective = _needsFull || mode == RefreshMode::Full;
+  _pendingFast = mode == RefreshMode::Fast;
   _pendingGeneration = _renderGeneration;
 }
 
@@ -762,7 +763,11 @@ bool PaperMonoDriver::commitPending(EpdBus& bus, bool useGray) {
   }
   _pendingTri = false;
   const bool corrective = _pendingCorrective;
-  const bool ran = runUpdate(bus, _pendingBw, useGray, corrective);
+  // Boot splash or first menu in grays: the residue clean is black and white only (runBootCleanPass()).
+  const bool bootClean = useGray && corrective && !_readerRefresh && _bootCleanPaints > 0 &&
+                         runUpdate(bus, _pendingBw, false, true);
+  const bool changesOnly = bootClean || (_pendingFast && !_readerRefresh);
+  const bool ran = runUpdate(bus, _pendingBw, useGray, corrective && !bootClean, changesOnly) || bootClean;
   if (ran) _needsFull = false;
   _pendingCorrective = false;
   if (_lastBw && (ran || !corrective)) {

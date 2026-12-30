@@ -23,8 +23,23 @@
 #else
 #define FREEINK_PLUS_VIRTUAL
 #endif
-// Likewise for the held gray passes of the X4 Pro and the Sticky.
-#if FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_STICKY
+// Held gray passes (GrayscaleMode::Held). A build that sets this to 0 has none, and
+// keeps no memory for them.
+#ifndef FREEINK_HELD_GRAY
+#if FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_STICKY || FREEINK_DEVICE_PICCO || FREEINK_DEVICE_METALIO_EINK4
+#define FREEINK_HELD_GRAY 1
+#else
+#define FREEINK_HELD_GRAY 0
+#endif
+#endif
+// The same on the SSD1677 and SSD2677, which on the X4 Pro have none.
+#if FREEINK_HELD_GRAY && (FREEINK_DEVICE_STICKY || FREEINK_DEVICE_PICCO || FREEINK_DEVICE_METALIO_EINK4)
+#define FREEINK_SSD_HELD_GRAY 1
+#else
+#define FREEINK_SSD_HELD_GRAY 0
+#endif
+// The X4 Pro's drivers override it in every build.
+#if FREEINK_HELD_GRAY || FREEINK_DEVICE_X4PRO
 #define FREEINK_HELD_GRAY_VIRTUAL virtual
 #else
 #define FREEINK_HELD_GRAY_VIRTUAL

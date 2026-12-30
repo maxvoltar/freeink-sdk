@@ -9,6 +9,7 @@
 #include <esp_heap_caps.h>
 #endif
 
+#include "PanelDriver.h"
 #include "X4ProTextAa.h"
 
 namespace freeink {
@@ -40,7 +41,7 @@ class X4ProHeldGray {
   }
   // Constant false in builds whose drivers have no held passes, so the rest compiles away there.
   bool ready() const {
-#if FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_STICKY
+#if FREEINK_HELD_GRAY
     return _planes != nullptr;
 #else
     return false;
@@ -94,6 +95,16 @@ class X4ProHeldGray {
     }
     memcpy(shownPlane(1), shown0, _size);
     _shownValid = _overPage = true;
+  }
+
+  // The glass shows a book page whose soft edges a separate pass drew: its black and
+  // white base and a mask of the edges.
+  void showsOverlay(const uint8_t* base, const uint8_t* edges) {
+    for (uint32_t i = 0; i < _size; i++) shownPlane(0)[i] = static_cast<uint8_t>(base[i] & ~edges[i]);
+    memcpy(shownPlane(1), shownPlane(0), _size);
+    memcpy(soft(), edges, _size);
+    _shownValid = true;
+    _overPage = false;
   }
 
   // Share of the pixels whose tone differs from the shown frame, rounded up.
@@ -189,7 +200,8 @@ class X4ProHeldGray {
     _shownFirst = !_shownFirst;
   }
   // For a black and white frame right after grays: does the glass hold any, and an old
-  // plane that starts each gray opposite its target in fb, so that it is driven there.
+  // plane that starts each gray, a page's soft edges included, opposite its target in fb
+  // (null = all black), so that it is driven there.
   bool showsGrays() const {
     if (!ready() || !_shownValid) return false;
     for (uint32_t i = 0; i < _size; i++)
@@ -199,8 +211,8 @@ class X4ProHeldGray {
   void oldRow(const uint8_t* fb, uint32_t offset, uint8_t* out) const {
     for (uint32_t i = 0; i < _wb; i++) {
       const uint8_t plane0 = shownPlane(0)[offset + i], plane1 = shownPlane(1)[offset + i];
-      const uint8_t gray = plane0 ^ plane1;
-      out[i] = static_cast<uint8_t>((plane0 & plane1) | (~fb[offset + i] & gray));
+      const uint8_t gray = static_cast<uint8_t>((plane0 ^ plane1) | soft()[offset + i]);
+      out[i] = static_cast<uint8_t>((plane0 & plane1) | (fb ? ~fb[offset + i] & gray : gray));
     }
   }
   // The shown frame as its black and white base (grays as black) and a mask of its grays.
@@ -208,7 +220,7 @@ class X4ProHeldGray {
     for (uint32_t i = 0; i < _size; i++) {
       const uint8_t plane0 = shownPlane(0)[i], plane1 = shownPlane(1)[i];
       base[i] = plane0 & plane1;
-      gray[i] = plane0 ^ plane1;
+      gray[i] = static_cast<uint8_t>((plane0 ^ plane1) | soft()[i]);
     }
   }
 

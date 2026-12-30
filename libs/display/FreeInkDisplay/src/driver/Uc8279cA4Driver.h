@@ -79,11 +79,12 @@ class Uc8279cA4Driver : public PanelDriver {
   struct Gray3Use {
     bool black = false;
     bool whiteClear = false;
+    bool gray = false;
     bool lighten = false;  // some pixel needs the second refresh
   };
-  void showGray3(EpdBus& bus, bool inverted, bool twoGrays);
+  void showGray3(EpdBus& bus, bool inverted, bool twoGrays, bool holdBlack);
   // Sends the DTM1 plane, fills _gray3Code (and _gray3Lighten) and updates the Gray3 history.
-  void writeGray3Page(EpdBus& bus, bool inverted, bool twoGrays, Gray3Use& use);
+  void writeGray3Page(EpdBus& bus, bool inverted, bool twoGrays, bool holdBlack, Gray3Use& use);
   void loadGray3LightenLut(EpdBus& bus);
   void sendGray3Plane(EpdBus& bus, bool dtm1, const uint8_t* codes);
   void loadGray3Lut(EpdBus& bus, bool anyBlack, bool anyWhiteClear);
@@ -97,6 +98,8 @@ class Uc8279cA4Driver : public PanelDriver {
   }
   uint8_t* allocateGrayBuffer();
   bool allocateGray3();
+  // Starts the Gray3 history from the B/W frame in _grayBase.
+  void startGray3History();
 
   uint16_t _width;
   uint16_t _height;

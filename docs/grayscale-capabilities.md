@@ -63,8 +63,9 @@ the driver, not to an application-side panel-state flag.
 
 `Held` takes the same complete absolute planes, but drives only the pixels whose
 tone differs from what the panel shows. The X4 Pro has it on the UC8179 and the
-UC8279, and the Sticky on both of its controllers, when there is PSRAM for the shown
-tones. On the UC8279 and the Sticky it has not been tried on a reader yet. Call `grayChangePercent(lsb, msb)` first: -1 means that the shown tones are unknown,
+UC8279, and the Sticky, the Picco and the Metalio E-Ink 4 on all their panels, when there is
+PSRAM for the shown tones (240 KB at 800x480; `-DFREEINK_HELD_GRAY=0` leaves both out). Only the
+UC8179's has been tried on a reader. Call `grayChangePercent(lsb, msb)` first: -1 means that the shown tones are unknown,
 and a Held pass would then draw nothing. Strips are not accepted. The next B/W
 refresh is not forced clean, because the driver still knows what is shown.
 

@@ -15,8 +15,7 @@
 #include "src/lut/Ssd2677Luts.h"
 #undef private
 
-using namespace freeink;
-using Bytes = std::vector<uint8_t>;
+#include "held_gray_check.h"
 
 static uint8_t lastRegister(const EpdBus& bus, uint8_t command) {
   for (auto i = bus.writes.rbegin(); i != bus.writes.rend(); ++i)
@@ -633,6 +632,10 @@ int main(int argc, char** argv) {
     s.begin(bus);
     expectPackedPairs(s);
     assert(lastRegister(bus, 0x00) == 0x27 && lastRegister(bus, 0xE9) == 0x01);
+    if (argc > 2 && !strcmp(argv[2], "held")) {
+      testHeldGray(s, {"Picco se0400", false, 24, -4, -3, /*bottomUp=*/false});
+      return 0;
+    }
     if (argc > 2 && !strcmp(argv[2], "textaa")) {
       expectOnePassTextAa2677(s);
       std::printf("Picco se0400: one-pass text AA passed\n");
@@ -912,6 +915,11 @@ int main(int argc, char** argv) {
       assert(bus.writes[i].command == commands[i]);
       assert(bus.writes[i].bytes == data[i]);
     }
+  }
+  if (argc > 2 && !strcmp(argv[2], "held")) {
+    const int late = variant == PiccoDepg0397;  // the lift ends with a frame to black
+    testHeldGray(d, {which, true, 17, -9 + late, -6 + late});
+    return 0;
   }
   if (argc > 2 && !strcmp(argv[2], "textaa")) {
     expectOnePassTextAa(d, variant == PiccoDepg0397);
