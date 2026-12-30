@@ -460,6 +460,7 @@ void Ssd1677Driver::begin(EpdBus& bus) {
   if (!_textLut && (x4Pro || BoardConfig::isX4Classic())) _textLut = kX4ProTextSsd1677;
   _textAa.allocate(_textLut != nullptr, _wb, _h);
   _textAa.setHoldGray(BoardConfig::isX4Classic());
+  _held.allocate(BoardConfig::ACTIVE.board == BoardConfig::Board::Sticky, _wb, _h);
 #if FREEINK_SSD1677_STOCK_TURNS
   _stockTextPages = x4Pro && !_cfg.textAaLut;
   _textAa.setPassHoldsGray(_stockTextPages);
@@ -1091,6 +1092,16 @@ void Ssd1677Driver::displayImpl(EpdBus& bus, const uint8_t* fb, const uint8_t* p
 #if defined(SSD1677_PROBE_DEBUG) && SSD1677_PROBE_DEBUG
         EPD_LOG("[SSD1677] dark FAST: 8+rest+9 frames, Sticky voltages, RED=complement(target)\n");
 #endif
+      } else if (_held.showsGrays()) {
+        // The baseline has grays as black: one that turns black would not be driven.
+        uint8_t row[128];
+        setRamArea(bus, 0, 0, _w, _h);
+        bus.cmd(CMD_WRITE_RAM_RED);
+        auto txn = bus.beginTxn();
+        for (uint32_t i = 0; i < _bufferSize; i += _wb) {
+          _held.oldRow(fb, i, row);
+          txn.writeBytes(row, _wb);
+        }
       } else if (prev != nullptr) {
         // Dual-buffer: RED holds the previous frame for the differential compare.
         // Single-buffer (prev == nullptr): RED already holds it from last refresh.
@@ -1119,6 +1130,7 @@ void Ssd1677Driver::displayImpl(EpdBus& bus, const uint8_t* fb, const uint8_t* p
   _ramHoldsTurn = false;
   rememberFrame(fb);
 #endif
+  if (_held.ready()) _held.showsFrame(fb);
   if (!async && _pendingPowerOff) {
     _pendingPowerOff = false;
     powerOffController(bus);
@@ -1130,7 +1142,7 @@ void Ssd1677Driver::displayWindow(EpdBus& bus, const uint8_t* fb, const uint8_t*
   if (w == 0 || h == 0 || x + w > _w || y + h > _h) return;
   if (x % 8 != 0 || w % 8 != 0) return;  // window must be byte-aligned
   if (!fb) return;
-  if (_cfg.piccoWaveforms) {
+  if (_cfg.piccoWaveforms || _held.showsGrays()) {
     displayImpl(bus, fb, prev, RefreshMode::Fast, turnOff, false);
     return;
   }
@@ -1144,6 +1156,7 @@ void Ssd1677Driver::displayWindow(EpdBus& bus, const uint8_t* fb, const uint8_t*
     return;
   }
 
+  _held.forget();
   // The refresh compares the whole panel, so RED outside the window must match.
 #if FREEINK_SSD1677_STOCK_TURNS
   syncTurnRam(bus);
@@ -1209,6 +1222,11 @@ void Ssd1677Driver::seedPreviousFrame(EpdBus& bus, const uint8_t* buf) {
 }
 
 void Ssd1677Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMode mode, RefreshMode fallback, bool turnOff) {
+  if (mode == GrayscaleMode::Held) {
+    _held.begin();  // nothing reaches the panel before displayGray() has both planes
+    return;
+  }
+  _held.cancel();
   if (mode == GrayscaleMode::Overlay && _readerRefresh && _textAa.ready()) {
     if (fallback != RefreshMode::Fast || _needsInitialFull) {
       // Stock runs a clean refresh asked for inside the reader as the clean
@@ -1251,6 +1269,7 @@ void Ssd1677Driver::writeGrayRam(EpdBus& bus, uint8_t command, const uint8_t* da
 }
 
 void Ssd1677Driver::copyGrayscaleLsb(EpdBus& bus, const uint8_t* lsb) {
+  if (_held.active()) { _held.stage(0, lsb); return; }
 #if FREEINK_SSD1677_STOCK_TURNS
   syncTurnRam(bus);
 #endif
@@ -1262,6 +1281,7 @@ void Ssd1677Driver::copyGrayscaleLsb(EpdBus& bus, const uint8_t* lsb) {
 }
 
 void Ssd1677Driver::copyGrayscaleMsb(EpdBus& bus, const uint8_t* msb) {
+  if (_held.active()) { _held.stage(1, msb); return; }
 #if FREEINK_SSD1677_STOCK_TURNS
   syncTurnRam(bus);
 #endif
@@ -1315,8 +1335,116 @@ bool Ssd1677Driver::displayGrayscaleWindow(EpdBus& bus, const uint8_t* fb, uint1
   return _textAa.onPanel();
 }
 
+#if FREEINK_DEVICE_STICKY
+namespace {
+// First waveform of a held pass, from the reader text table: the same frames to
+// black and to white, but a pixel that keeps its tone gets none. Rows are
+// (old, new) as in X4ProHeldGray::Bits::Base0/Base1: 0 = one ink tone to
+// another, 1 = to white, 2 = white to ink, 3 = not driven.
+// wipe: all white drive ends before any black starts, and row 0 gets both.
+void stickyHeldBase(uint8_t (&lut)[110], bool wipe) {
+  const unsigned char* const black = lut_sticky_text;
+  const unsigned char* const white = lut_sticky_text + 30;
+  memcpy(lut, lut_sticky_text, sizeof(lut));
+  memset(lut, 0, 50);
+  const unsigned blackGroup = wipe ? 2 : 0;
+  for (unsigned g = 0; g < 2; ++g) {
+    lut[10 + g] = white[g];
+    lut[20 + blackGroup + g] = black[g];
+    if (wipe) {
+      lut[g] = white[g];
+      lut[blackGroup + g] = black[g];
+    }
+  }
+  if (wipe) memcpy(lut + 60, lut + 50, 10);  // groups 2 and 3 time the black drive
+  else lut[0] = 0x05;  // soft edges: 4 frames to black
+}
+}  // namespace
+
+bool Ssd1677Driver::loadShownTones() {
+  if (!_held.ready() || _needsInitialFull || _needsGrayClear) return false;
+  if (!_held.known() && _textAa.onPanel() && !_textAa.active()) _held.showsPage(_textAa);
+  return _held.known();
+}
+
+int Ssd1677Driver::grayChangePercent(const uint8_t* lsb, const uint8_t* msb) {
+  return lsb && msb && loadShownTones() ? _held.changePercent(lsb, msb) : -1;
+}
+
+// A four-tone frame that drives only the pixels whose tone changes: to black or
+// white first, then the overlay AA table lifts the new grays out of black.
+void Ssd1677Driver::displayHeldGray(EpdBus& bus, bool turnOff) {
+  _held.cancel();
+  if (!_held.complete() || !loadShownTones()) return;
+  using Bits = X4ProHeldGray::Bits;
+  const auto stream = [&](uint8_t ramCmd, Bits bits) {
+    uint8_t row[128];
+    setRamArea(bus, 0, 0, _w, _h);
+    bus.cmd(ramCmd);
+    auto txn = bus.beginTxn();
+    for (uint32_t i = 0; i < _bufferSize; i += _wb) {
+      _held.row(bits, i, row);
+      txn.writeBytes(row, _wb);
+    }
+  };
+  const auto activate = [&](uint8_t border, const char* tag) {
+    bus.cmd(CMD_BORDER_WAVEFORM);
+    bus.data(border);
+    bus.cmd(CMD_DISPLAY_UPDATE_CTRL1);
+    bus.data(CTRL1_NORMAL);
+    bus.cmd(CMD_DISPLAY_UPDATE_CTRL2);
+    bus.data(0xCC);
+    bus.cmd(CMD_MASTER_ACTIVATION);
+    bus.waitRefreshComplete(tag);
+    return !bus.isBusy();
+  };
+
+  const auto changes = _held.changes();
+  if (changes.any) {
+    powerOn(bus);
+    uint8_t lut[110];
+    stickyHeldBase(lut, changes.wipe || changes.dots);
+    stream(CMD_WRITE_RAM_RED, Bits::Base0);
+    stream(CMD_WRITE_RAM_BW, Bits::Base1);
+    loadLut(bus, lut, -1);
+    bool shown = activate(0xC0, "SSD1677 held base");
+    if (shown && changes.grays) {
+      stream(CMD_WRITE_RAM_RED, Bits::Gray);
+      stream(CMD_WRITE_RAM_BW, Bits::Dark);
+      loadLut(bus, _cfg.grayLut, -1);
+      shown = activate(_cfg.borderWaveformGray, "SSD1677 held lift");
+    }
+    setCustomLut(bus, false, nullptr);
+    _isScreenOn = true;
+    if (!shown) {
+      _held.forget();
+      _textAa.invalidate();
+      _textAaRestoreOwed = false;
+      _needsInitialFull = true;
+      if (turnOff) powerOffController(bus);
+      return;
+    }
+    // Leave what an overlay pass leaves: the black and white base in both planes.
+    stream(CMD_WRITE_RAM_BW, Bits::White);
+    stream(CMD_WRITE_RAM_RED, Bits::White);
+    _held.commit(_textAa);
+    _textAaRestoreOwed = false;
+    _inGrayscaleMode = false;
+    _absoluteInput = false;
+  }
+  if (turnOff && _isScreenOn) powerOffController(bus);
+}
+#endif
+
 void Ssd1677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, const unsigned char* lut,
                                 bool factoryMode) {
+#if FREEINK_DEVICE_STICKY
+  if (_held.active()) {
+    displayHeldGray(bus, turnOff);
+    return;
+  }
+#endif
+  _held.forget();
 #if FREEINK_SSD1677_STOCK_TURNS
   syncTurnRam(bus);
   // What follows puts gray on the glass: the next B/W refresh is not a turn.
@@ -1616,6 +1744,7 @@ void Ssd1677Driver::imageGrayLevels(uint8_t levels[4]) const {
 
 void Ssd1677Driver::deepSleep(EpdBus& bus) {
   _textAa.invalidate();
+  _held.forget();
   _textAaRestoreOwed = false;
   // Stock parity (_powerOff): park the border at its init value so it is not left
   // driven with the full-refresh waveform through deep sleep, then power down

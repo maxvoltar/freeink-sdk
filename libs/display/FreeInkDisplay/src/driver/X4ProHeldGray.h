@@ -38,9 +38,9 @@ class X4ProHeldGray {
     forget();
     cancel();
   }
-  // Constant false in builds without the X4 Pro, so the rest compiles away there.
+  // Constant false in builds whose drivers have no held passes, so the rest compiles away there.
   bool ready() const {
-#if FREEINK_DEVICE_X4PRO
+#if FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_STICKY
     return _planes != nullptr;
 #else
     return false;
@@ -115,7 +115,8 @@ class X4ProHeldGray {
   //   Tone0, Tone1: the planes themselves, 0 where a pixel is not driven.
   //   Solid, NotWhite: (0,0) = not driven, (0,1) = gray, (1,0) = white, (1,1) = black.
   //   White: the black and white base, grays as black.
-  enum class Bits : uint8_t { Base0, Base1, Tone0, Tone1, Solid, NotWhite, White };
+  //   Gray, Dark, Light: the pixels that become that tone, for overlay masks.
+  enum class Bits : uint8_t { Base0, Base1, Tone0, Tone1, Solid, NotWhite, White, Gray, Dark, Light };
 
   // One row, starting at byte `at` of the frame.
   __attribute__((noinline)) void row(Bits bits, uint32_t at, uint8_t* out) const {
@@ -133,6 +134,9 @@ class X4ProHeldGray {
           case Bits::Tone1: value = driven & v.next1[i]; break;
           case Bits::Solid: value = static_cast<uint8_t>(driven & ~(v.next0[i] ^ v.next1[i])); break;
           case Bits::NotWhite: value = static_cast<uint8_t>(driven & ~white); break;
+          case Bits::Gray: value = static_cast<uint8_t>(driven & (v.next0[i] ^ v.next1[i])); break;
+          case Bits::Dark: value = static_cast<uint8_t>(driven & v.next0[i] & ~v.next1[i]); break;
+          case Bits::Light: value = static_cast<uint8_t>(driven & ~v.next0[i] & v.next1[i]); break;
           case Bits::White: break;
         }
       }
@@ -183,6 +187,29 @@ class X4ProHeldGray {
     for (uint32_t i = 0; i < v.size; i++) edges[i] &= static_cast<uint8_t>(~v.driven(i));
     page.recordFrame(v.next0, v.next1, edges, _overPage);
     _shownFirst = !_shownFirst;
+  }
+  // For a black and white frame right after grays: does the glass hold any, and an old
+  // plane that starts each gray opposite its target in fb, so that it is driven there.
+  bool showsGrays() const {
+    if (!ready() || !_shownValid) return false;
+    for (uint32_t i = 0; i < _size; i++)
+      if (shownPlane(0)[i] != shownPlane(1)[i]) return true;
+    return false;
+  }
+  void oldRow(const uint8_t* fb, uint32_t offset, uint8_t* out) const {
+    for (uint32_t i = 0; i < _wb; i++) {
+      const uint8_t plane0 = shownPlane(0)[offset + i], plane1 = shownPlane(1)[offset + i];
+      const uint8_t gray = plane0 ^ plane1;
+      out[i] = static_cast<uint8_t>((plane0 & plane1) | (~fb[offset + i] & gray));
+    }
+  }
+  // The shown frame as its black and white base (grays as black) and a mask of its grays.
+  void writeShown(uint8_t* base, uint8_t* gray) const {
+    for (uint32_t i = 0; i < _size; i++) {
+      const uint8_t plane0 = shownPlane(0)[i], plane1 = shownPlane(1)[i];
+      base[i] = plane0 & plane1;
+      gray[i] = plane0 ^ plane1;
+    }
   }
 
  private:

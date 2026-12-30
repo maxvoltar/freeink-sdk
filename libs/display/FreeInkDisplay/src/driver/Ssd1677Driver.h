@@ -1,5 +1,6 @@
 #pragma once
 
+#include "X4ProHeldGray.h"
 #include "X4ProTextAa.h"
 
 // SSD1677 panel driver — Xteink X4 and the Silkscreen ESP32-S3 board (both drive
@@ -121,6 +122,8 @@ class Ssd1677Driver : public PanelDriver {
 
   void requestResync(uint8_t) override {
     _textAa.invalidate();
+    _held.forget();
+    _held.cancel();
     _textAaRestoreOwed = false;
     if (_absoluteInput) _piccoAbsoluteRetained = false;
     _needsGrayClear = true;
@@ -138,6 +141,8 @@ class Ssd1677Driver : public PanelDriver {
       return {GrayscaleEncoding::OverlayMasks, GrayscaleBase::Combined, true, false, false};
     if (mode == GrayscaleMode::Absolute && _cfg.absoluteGrayscale)
       return {GrayscaleEncoding::AbsolutePlanes, GrayscaleBase::Combined, true, false, false};
+    if (mode == GrayscaleMode::Held && _held.ready())
+      return {GrayscaleEncoding::AbsolutePlanes, GrayscaleBase::Combined, false, false, false};
     if (mode != GrayscaleMode::Overlay || !_cfg.overlayGrayscale) return {};
     return {GrayscaleEncoding::OverlayMasks, GrayscaleBase::Separate, true, true, false};
   }
@@ -152,6 +157,10 @@ class Ssd1677Driver : public PanelDriver {
   bool displayRetainedGrayscaleOverlay(EpdBus& bus, const uint8_t* fb, uint16_t x, uint16_t y,
                                        uint16_t w, uint16_t h) override;
 
+#if FREEINK_DEVICE_STICKY
+  int grayChangePercent(const uint8_t* lsb, const uint8_t* msb) override;
+#endif
+
   // No grayscaleRevert override. Grayscale exits via cleanupGrayscaleBuffers
   // (RED resync) or a promoted single-pass HALF clean in displayImpl/displayWindow.
   // Stock 7.4.4 has a dedicated grey_revert waveform, but it is not yet ported.
@@ -162,6 +171,13 @@ class Ssd1677Driver : public PanelDriver {
   // as zero, so that code drives nothing.
   void loadLut(EpdBus& bus, const unsigned char* data, int silentRow);
   X4ProTextAa _textAa;
+  // For GrayscaleMode::Held. Sticky only.
+  X4ProHeldGray _held;
+#if FREEINK_DEVICE_STICKY
+  // Load _held from whatever last reached the glass, if known.
+  bool loadShownTones();
+  void displayHeldGray(EpdBus& bus, bool turnOff);
+#endif
   const unsigned char* _textLut = nullptr;
   uint8_t* _piccoOld = nullptr;
   uint8_t* _piccoGrayMask = nullptr;

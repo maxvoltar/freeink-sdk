@@ -28,6 +28,7 @@
 #include <BoardConfig.h>
 
 #include "PanelDriver.h"
+#include "X4ProHeldGray.h"
 #include "X4ProTextAa.h"
 
 namespace freeink {
@@ -63,10 +64,14 @@ class Ssd2677Driver : public PanelDriver {
       return {GrayscaleEncoding::OverlayMasks, GrayscaleBase::Separate, false, false, false};
     if (mode == GrayscaleMode::Absolute)
       return {GrayscaleEncoding::AbsolutePlanes, GrayscaleBase::Combined, false, false, false};
+    if (mode == GrayscaleMode::Held && _held.ready())
+      return {GrayscaleEncoding::AbsolutePlanes, GrayscaleBase::Combined, false, false, false};
     return {};
   }
   void requestResync(uint8_t) override {
     _textAa.invalidate();
+    _held.forget();
+    _held.cancel();
     _absoluteGray = false;
     _grayPending = false;
     if (BoardConfig::ACTIVE.board != BoardConfig::Board::Sticky) _needsInitialFull = true;
@@ -78,6 +83,9 @@ class Ssd2677Driver : public PanelDriver {
   void cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) override;
   bool canUpdateGrayscaleWindow() const override { return _grayPending && _textAa.canUpdateWindow(); }
   bool displayGrayscaleWindow(EpdBus& bus, const uint8_t* fb, uint16_t x, uint16_t y, uint16_t w, uint16_t h) override;
+#if FREEINK_DEVICE_STICKY
+  int grayChangePercent(const uint8_t* lsb, const uint8_t* msb) override;
+#endif
 #if FREEINK_DEVICE_PICCO
   bool displayRetainedGrayscaleOverlay(EpdBus& bus, const uint8_t* fb, uint16_t x, uint16_t y, uint16_t w,
                                        uint16_t h) override;
@@ -94,6 +102,13 @@ class Ssd2677Driver : public PanelDriver {
   void refreshWith(EpdBus& bus, const unsigned char* lut, bool turnOff);
 
   X4ProTextAa _textAa;
+  // For GrayscaleMode::Held. Sticky only.
+  X4ProHeldGray _held;
+#if FREEINK_DEVICE_STICKY
+  // Load _held from whatever last reached the glass, if known.
+  bool loadShownTones();
+  void displayHeldGray(EpdBus& bus, bool turnOff);
+#endif
   bool _readerRefresh = false;
   bool _afterReader = false;  // last frame presented a book page
   bool _darkBackground = false;  // facade renders inverted frames

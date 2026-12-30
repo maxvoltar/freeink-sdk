@@ -23,11 +23,11 @@
 #else
 #define FREEINK_PLUS_VIRTUAL
 #endif
-// Likewise for the X4 Pro's held gray passes.
-#if FREEINK_DEVICE_X4PRO
-#define FREEINK_X4PRO_VIRTUAL virtual
+// Likewise for the held gray passes of the X4 Pro and the Sticky.
+#if FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_STICKY
+#define FREEINK_HELD_GRAY_VIRTUAL virtual
 #else
-#define FREEINK_X4PRO_VIRTUAL
+#define FREEINK_HELD_GRAY_VIRTUAL
 #endif
 
 namespace freeink {
@@ -230,7 +230,7 @@ class PanelDriver {
   }
   // GrayscaleMode::Held: how much of the panel (0-100, rounded up) these absolute
   // planes would change, or -1 when the shown tones are not known.
-  FREEINK_X4PRO_VIRTUAL int grayChangePercent(const uint8_t* lsb, const uint8_t* msb) {
+  FREEINK_HELD_GRAY_VIRTUAL int grayChangePercent(const uint8_t* lsb, const uint8_t* msb) {
     (void)lsb;
     (void)msb;
     return -1;

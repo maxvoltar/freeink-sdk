@@ -179,6 +179,7 @@ void Ssd2677Driver::begin(EpdBus& bus) {
   initPanel(bus);
   const PanelGeometry g = geometry();
   _textAa.allocate(true, g.widthBytes, g.height);
+  _held.allocate(isSticky(), g.widthBytes, g.height);
 
   _needsInitialFull = true;
   _glassUnknown = true;
@@ -219,6 +220,7 @@ void Ssd2677Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev,
     sendPacked(bus, fast ? _old : fb, fb);
     powerAndRefresh(bus, !fast || turnOff);
     if (_old) memcpy(_old, fb, geometry().bufferSize);
+    if (_held.ready()) _held.showsFrame(fb);
     _needsInitialFull = false;
     return;
   }
@@ -334,6 +336,7 @@ bool Ssd2677Driver::ensureLsb() {
 
 void Ssd2677Driver::copyGrayscaleLsb(EpdBus& bus, const uint8_t* lsb) {
   (void)bus;
+  if (_held.active()) { _held.stage(0, lsb); return; }
   if (_textAa.active()) { _textAa.stage(0, lsb, 0, geometry().height); return; }
   if (!lsb) return;
   _imageRetained = false;
@@ -344,6 +347,11 @@ void Ssd2677Driver::copyGrayscaleLsb(EpdBus& bus, const uint8_t* lsb) {
 
 void Ssd2677Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMode mode, RefreshMode fallback,
                                    bool turnOff) {
+  if (mode == GrayscaleMode::Held) {
+    _held.begin();  // nothing reaches the panel before displayGray() has both planes
+    return;
+  }
+  _held.cancel();
   _imageRetained = false;
   if (mode == GrayscaleMode::Overlay && _readerRefresh && _textAa.ready()) {
     // The page is presented by displayGray; only a clean needs its own refresh.
@@ -373,6 +381,7 @@ void Ssd2677Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMode
 }
 
 void Ssd2677Driver::copyGrayscaleMsb(EpdBus& bus, const uint8_t* msb) {
+  if (_held.active()) { _held.stage(1, msb); return; }
   if (_textAa.active()) { _textAa.stage(1, msb, 0, geometry().height); return; }
   if (!msb || !_lsb) return;
   if (_absoluteGray) {
@@ -414,10 +423,111 @@ bool Ssd2677Driver::displayGrayscaleWindow(EpdBus& bus, const uint8_t* fb, uint1
   return _textAa.onPanel();
 }
 
+#if FREEINK_DEVICE_STICKY
+namespace {
+// First waveform of a held pass, from the reader table: the same frames to black
+// and to white, but a pixel that keeps its tone gets none. Tables 1..4 are
+// (old, new) as in X4ProHeldGray::Bits::Base0/Base1: one ink tone to another,
+// to white, white to ink, not driven.
+// wipe: all white drive ends before any black starts, and table 1 gets both.
+const unsigned char* stickyHeldBase(bool wipe) {
+  static uint8_t lut[LUT_LEN];  // too large for the stack
+  constexpr unsigned TABLE = 88, GROUP = 11;
+  const auto levels = [&](unsigned table, unsigned group, uint8_t first, uint8_t second) {
+    lut[7 + table * TABLE + group * GROUP + 1] = first;
+    lut[7 + table * TABLE + group * GROUP + 2] = second;
+  };
+  memcpy(lut, lut_picco_se0400_fast, LUT_LEN);
+  if (wipe) {  // a second group with the same timing
+    for (unsigned t = 0; t < 6; ++t) memcpy(lut + 7 + t * TABLE + GROUP, lut + 7 + t * TABLE, GROUP);
+    levels(1, 0, 0xD5, 0xD5);  // white, 24 frames
+    levels(1, 1, 0xBA, 0xBA);  // black, 24 frames
+    levels(2, 1, 0xFF, 0xFF);
+    levels(3, 0, 0xFF, 0xFF);
+    levels(4, 1, 0xFF, 0xFF);
+  } else {
+    levels(1, 0, 0xFF, 0xFE);  // soft edges: 4 frames to black
+  }
+  levels(4, 0, 0xFF, 0xFF);
+  return lut;
+}
+}  // namespace
+
+bool Ssd2677Driver::loadShownTones() {
+  if (!_held.ready() || _needsInitialFull) return false;
+  if (!_held.known() && _textAa.onPanel() && !_textAa.active()) _held.showsPage(_textAa);
+  return _held.known();
+}
+
+int Ssd2677Driver::grayChangePercent(const uint8_t* lsb, const uint8_t* msb) {
+  return lsb && msb && loadShownTones() ? _held.changePercent(lsb, msb) : -1;
+}
+
+// A four-tone frame that drives only the pixels whose tone changes: to black or
+// white first, then the overlay AA table lifts the new grays out of black.
+void Ssd2677Driver::displayHeldGray(EpdBus& bus, bool turnOff) {
+  _held.cancel();
+  if (!_held.complete() || !loadShownTones()) return;
+  using Bits = X4ProHeldGray::Bits;
+  const PanelGeometry g = geometry();
+  const auto send = [&](Bits hi, Bits lo) {
+    uint8_t high[128], low[128], packed[256];
+    bus.cmd(CMD_DATA);
+    auto txn = bus.beginTxn();
+    for (uint16_t r = g.height; r-- > 0;) {  // bottom to top, see sendPacked()
+      const uint32_t at = static_cast<uint32_t>(r) * g.widthBytes;
+      _held.row(hi, at, high);
+      _held.row(lo, at, low);
+      for (uint16_t x = 0; x < g.widthBytes; ++x) packPixels(high[x], low[x], &packed[x * 2]);
+      txn.writeBytes(packed, g.widthBytes * 2);
+    }
+  };
+
+  const auto changes = _held.changes();
+  if (changes.any) {
+    // As for a text page: reset + init clears a latched OTP waveform.
+    if (_latchedWaveform != 0 && _latchedWaveform != LATCH_REINIT) initPanel(bus);
+    send(Bits::Base0, Bits::Base1);
+    refreshWith(bus, stickyHeldBase(changes.wipe || changes.dots), false);
+    bool shown = !bus.isBusy();
+    if (shown && changes.grays) {
+      send(Bits::Light, Bits::Dark);
+      refreshWith(bus, kStickyAaLut, false);
+      shown = !bus.isBusy();
+    }
+    _latchedWaveform = LATCH_REINIT;
+    _imageRetained = _absoluteGray = _grayMaskReady = _grayPending = false;
+    if (!shown) {
+      _held.forget();
+      _textAa.invalidate();
+      _needsInitialFull = true;
+      if (turnOff) powerOffBetweenFrames(bus);
+      return;
+    }
+    _held.commit(_textAa);
+    // The next black and white frame drives each gray pixel to its target.
+    if (_old && ensureLsb()) {
+      _held.writeShown(_old, _lsb);
+      _grayPending = true;
+    } else {
+      _needsInitialFull = true;
+    }
+  }
+  if (turnOff) powerOffBetweenFrames(bus);
+}
+#endif
+
 void Ssd2677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, const unsigned char* lut,
                                 bool factoryMode) {
   (void)lut;
   (void)factoryMode;
+#if FREEINK_DEVICE_STICKY
+  if (_held.active()) {
+    displayHeldGray(bus, turnOff);
+    return;
+  }
+#endif
+  _held.forget();
   if (_textAa.active()) {
     if (!_textAa.compose()) { _textAa.invalidate(); _needsInitialFull = true; return; }
     // Text codes: white plane in the high bit, gray / driven-white plane in the low bit.
@@ -537,6 +647,7 @@ void Ssd2677Driver::imageGrayLevels(uint8_t levels[4]) const {
 
 void Ssd2677Driver::deepSleep(EpdBus& bus) {
   _textAa.invalidate();
+  _held.forget();
   powerOffBetweenFrames(bus);
   // Stock (FUN_4200b608): 0x07 with the 0xA5 check code.
   bus.cmd(CMD_DEEP_SLEEP);

@@ -18,7 +18,7 @@ def build(board, device_macro, test_cpp, directory, extra=()):
     for name in ("Ssd1677", "Ssd2677"):
         for ext in ("h", "cpp"):
             shutil.copy2(LIB / f"src/driver/{name}Driver.{ext}", root / f"src/driver/{name}Driver.{ext}")
-    for name in ("PanelDriver.h", "X4ProTextAa.h"):
+    for name in ("PanelDriver.h", "X4ProTextAa.h", "X4ProHeldGray.h"):
         shutil.copy2(LIB / "src/driver" / name, root / "src/driver" / name)
     shutil.copy2(LIB / "include/GrayscaleCapabilities.h", root / "include/GrayscaleCapabilities.h")
     for name in ("Ssd1677Luts.h", "Ssd2677Luts.h", "X4ProTextAaLuts.h"):
@@ -112,3 +112,5 @@ with tempfile.TemporaryDirectory(prefix="freeink-sticky-psram-test-") as directo
     exe = build("Sticky", "FREEINK_DEVICE_STICKY", "test_sticky_ssd2677.cpp", directory, ("-DBOARD_HAS_PSRAM=1",))
     subprocess.run([str(exe), "textaa"], check=True)
     subprocess.run([str(exe), "ssd1677", "textaa"], check=True)
+    subprocess.run([str(exe), "held"], check=True)
+    subprocess.run([str(exe), "ssd1677", "held"], check=True)
