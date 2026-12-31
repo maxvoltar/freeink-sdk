@@ -164,6 +164,7 @@ class X4ProHeldGray {
     // A gray area turns into the dots of a dimmed page. While the paper around a dot is
     // still being whitened, the dot comes out smaller than one on resting paper, and the
     // area stays visible in the dots. The base must end all its white before any black.
+    // The same when a dithered picture (a book cover) replaces solid ink, such as a menu that closes.
     bool dots = false;
   };
   Changes changes() const {
@@ -174,7 +175,7 @@ class X4ProHeldGray {
     // solid black, which is the wipe). Text makes a few by chance; one tile makes about 2000.
     static constexpr uint32_t kDotsFrom = 500;
     Changes out;
-    uint32_t solid = 0, dotted = 0;
+    uint32_t solid = 0, dotted = 0, dithered = 0;
     const View v = view();
     for (uint32_t i = 0; i < v.size; i++) {
       const uint8_t d = v.driven(i);
@@ -186,9 +187,11 @@ class X4ProHeldGray {
       solid += ink == 0xFF;
       const uint8_t dot = static_cast<uint8_t>(ink & ~(v.next0[i] | v.next1[i]));  // now black
       dotted += dot == 0x88 || dot == 0x22;
+      dithered += ink && (repeats(v.next0[i]) || repeats(v.next1[i])) &&
+                  !repeats(v.shown0[i]) && !repeats(v.shown1[i]);
     }
     out.wipe = solid >= kWipeFrom;
-    out.dots = dotted >= kDotsFrom;
+    out.dots = dotted >= kDotsFrom || dithered >= kDotsFrom;
     return out;
   }
   // The held pass is done. The next book page then holds what stays.
@@ -225,6 +228,12 @@ class X4ProHeldGray {
   }
 
  private:
+  // The dither of a picture repeats every 4 pixels. Letters rarely do.
+  static bool repeats(uint8_t bits) {
+    const uint8_t half = bits & 0x0F;
+    return half != 0 && half != 0x0F && half == bits >> 4;
+  }
+
   uint8_t* shownPlane(unsigned plane) const { return _planes + _size * ((_shownFirst ? 0 : 2) + plane); }
   uint8_t* next(unsigned plane) const { return _planes + _size * ((_shownFirst ? 2 : 0) + plane); }
   // A book page's soft edges, recorded as black but still gray on the glass.

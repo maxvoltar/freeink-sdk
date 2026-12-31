@@ -747,6 +747,35 @@ static void testUc8179HeldGray() {
     show(d, bus, GrayscaleMode::Held, b0, b1);
   }
 
+  // A menu closes over a dithered cover: what was a tile, its label or paper all go through
+  // white and then get the same black, so the menu does not stay readable in the cover.
+  {
+    auto from0 = b0, from1 = b1, to0 = b0, to1 = b1;
+    for (unsigned i = 3000; i < 5000; ++i) {
+      from0[i] = i < 3900 ? 0 : i < 4000 ? 0 : 0xFF;  // light tile, black label, paper
+      from1[i] = i < 3900 ? 0xFF : i < 4000 ? 0 : 0xFF;
+      to0[i] = 0x55;  // light gray and dark gray in turn
+      to1[i] = 0xAA;
+    }
+    show(d, bus, GrayscaleMode::Held, from0, from1);
+    bus.clear();
+    show(d, bus, GrayscaleMode::Held, to0, to1);
+    const auto tile = pixelDrives(bus, 1, 30)[0], label = pixelDrives(bus, 1, 30 + 9)[0], paper = pixelDrives(bus, 1, 30 + 10)[0];
+    assert(tile.size() == 50 && label == tile);
+    for (unsigned f = 0; f < 50; ++f) assert(tile[f] == (f < 25 ? -1 : 1) && paper[f] == (f < 25 ? 0 : 1));
+    // From one picture to another, or to small letters, takes no longer.
+    for (unsigned i = 3000; i < 5000; ++i) to0[i] = 0xAA, to1[i] = 0x55;
+    bus.clear();
+    show(d, bus, GrayscaleMode::Held, to0, to1);
+    assert(pixelDrives(bus, 1, 30)[0].size() < 50);
+    show(d, bus, GrayscaleMode::Held, from0, from1);
+    for (unsigned i = 3000; i < 5000; ++i) to0[i] = to1[i] = i % 2 ? 0xCD : 0xB7;
+    bus.clear();
+    show(d, bus, GrayscaleMode::Held, to0, to1);
+    assert(pixelDrives(bus, 1, 30)[0].size() < 50);
+    show(d, bus, GrayscaleMode::Held, b0, b1);
+  }
+
   // A change with no new gray skips the lift.
   auto c0 = b0, c1 = b1;
   c0[2000] = c1[2000] = 0;
@@ -1124,6 +1153,35 @@ static void testUc8279HeldGray() {
     bus.clear();
     show(d, bus, GrayscaleMode::Held, from0, from1);
     assert(drives(bus, 0, 150)[0].size() < 50);
+    show(d, bus, GrayscaleMode::Held, b0, b1);
+  }
+
+  // A menu closes over a dithered cover: what was a tile, its label or paper all go through
+  // white and then get the same black, so the menu does not stay readable in the cover.
+  {
+    auto from0 = b0, from1 = b1, to0 = b0, to1 = b1;
+    for (unsigned i = 3000; i < 5000; ++i) {
+      from0[i] = i < 3900 ? 0 : i < 4000 ? 0 : 0xFF;  // light tile, black label, paper
+      from1[i] = i < 3900 ? 0xFF : i < 4000 ? 0 : 0xFF;
+      to0[i] = 0x55;  // light gray and dark gray in turn
+      to1[i] = 0xAA;
+    }
+    show(d, bus, GrayscaleMode::Held, from0, from1);
+    bus.clear();
+    show(d, bus, GrayscaleMode::Held, to0, to1);
+    const auto tile = drives(bus, 1, 150)[0], label = drives(bus, 1, 150 + 9)[0], paper = drives(bus, 1, 150 + 10)[0];
+    assert(tile.size() == 50 && label == tile);
+    for (unsigned f = 0; f < 50; ++f) assert(tile[f] == (f < 25 ? -1 : 1) && paper[f] == (f < 25 ? 0 : 1));
+    // From one picture to another, or to small letters, takes no longer.
+    for (unsigned i = 3000; i < 5000; ++i) to0[i] = 0xAA, to1[i] = 0x55;
+    bus.clear();
+    show(d, bus, GrayscaleMode::Held, to0, to1);
+    assert(drives(bus, 1, 150)[0].size() < 50);
+    show(d, bus, GrayscaleMode::Held, from0, from1);
+    for (unsigned i = 3000; i < 5000; ++i) to0[i] = to1[i] = i % 2 ? 0xCD : 0xB7;
+    bus.clear();
+    show(d, bus, GrayscaleMode::Held, to0, to1);
+    assert(drives(bus, 1, 150)[0].size() < 50);
     show(d, bus, GrayscaleMode::Held, b0, b1);
   }
 
