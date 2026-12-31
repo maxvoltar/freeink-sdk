@@ -238,7 +238,16 @@ int main() {
  calls.clear();assert(driver.displayGray16Image(bus,direct,true,true) && calls=="F" && selected==&tunedWave);
  for(int i=30;i<47;++i) direct[i]=0x21;  // 17 more: a large change
  calls.clear();assert(driver.displayGray16Image(bus,direct,true,true) && calls=="F" && selected==&tunedWave);
- calls.clear();assert(driver.displayGray16Image(bus,direct,true,false) && calls=="CR");  // clean from white
+ // A clean image after a known one: the clear cycle, then old ink that turns
+ // white is cleared from its recorded level and the rest is drawn from white.
+ memcpy(backFb,frontFb,sizeof(backFb));direct[1]=0;calls.clear();
+ assert(driver.displayGray16Image(bus,direct,true,false) && calls=="CF" && selected==&tunedWave);
+ assert(drawnFrom[1]==0xF0 && frontFb[1]==0xFF && drawnFrom[0]==0xFF && frontFb[0]==0xE4 && drawnFrom[2]==0xFF);
+ // Unless the glass still holds a frame from before the boot: that gets the white pass.
+ g_glassFromBeforeBoot=true;calls.clear();
+ assert(driver.displayGray16Image(bus,direct,true,false) && calls=="RCR" && !g_glassFromBeforeBoot);
+ // Or a frame that failed: its record may be wrong.
+ g_glassMatchesFront=false;calls.clear();assert(driver.displayGray16Image(bus,direct,true,false) && calls=="CR");
  g_resyncPending=true;calls.clear();assert(driver.displayGray16Image(bus,direct,true,true) && calls=="F" && selected==&MY_WAVEFORM && !g_resyncPending);
  // Builtin-table ink (an every-pixel or changed-pixels frame) sits deeper than
  // the calibration table's clearing reaches: the next image clears it from the

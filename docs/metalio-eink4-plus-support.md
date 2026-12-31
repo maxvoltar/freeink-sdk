@@ -187,8 +187,8 @@ clearing like a pixel that was white, so it skips the clear and the redraw. On t
 Metalio E-Ink4-Plus, black reached this way from either edge level measured within
 a point of black drawn from white. A clean image starts with a black/white clear cycle. After built-in ink,
 both fast and clean gray requests use that cycle. When the previous levels
-are known, newly inked pixels start from white and pixels turning white
-receive the clearing frames for their recorded level. `holdInkNextFrame()` leaves the
+are known, every clean image draws newly inked pixels from white and gives pixels
+turning white the clearing frames for their recorded level. The first image after a start is drawn from white. `holdInkNextFrame()` leaves the
 top-up for pixels that stay black out of the next fast gray image, for the frames of a
 menu over a page (not for an inverted image). `quickNextFrame()` makes the next fast
 gray image a quick one, for a key press: the few pixels that need the table's second
@@ -199,8 +199,7 @@ frame is an ordinary one. The two calls combine.
 A quick image shown with `displayGray16ImageAsync()` while an earlier quick one is still being
 drawn joins that pass instead of waiting for it (`EpdiyJoin.h`): resting pixels start at the next phase, moving ones
 finish first. It waits as before when the pass has no room left (256 codes, 96 phases), when
-more than 1/64 of the panel would wait, or when the image is inverted. A clean request after
-a DU approximation also uses those recorded clearing frames. Measured on the
+more than 1/64 of the panel would wait, or when the image is inverted. Measured on the
 Metalio E-Ink4-Plus against a ghost-free photo of the same screen, a redraw from white
 after the clear cycle left a splash's large black areas about 2.5% lighter than its white
 ones and a book page's text faintly darker; the calibrated change cut the splash ghost to

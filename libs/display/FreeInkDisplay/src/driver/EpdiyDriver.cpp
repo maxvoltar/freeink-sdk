@@ -566,9 +566,10 @@ bool planGray16(const bool fast, const uint32_t changed, const bool inverted, Dr
     // than the calibration table's clearing reaches: clear it from the
     // recorded level when the glass matches, else from a cleared screen.
     how = g_glassMatchesFront ? Draw::TunedCleanFromFront : Draw::TunedClean;
-  } else if (g_tuned && !fast && g_grayApprox) {
-    // DU left the previous UI on the glass. Give its ink the calibrated
-    // white-going frames when the new screen clears those pixels.
+  } else if (g_tuned && !fast && (g_grayApprox || (g_glassMatchesFront && !g_glassFromBeforeBoot))) {
+    // The clear cycle drives every pixel alike, so old ink stays a little
+    // darker than the paper around it. Where the new image is white, give it
+    // the clearing frames for its recorded level too.
     how = Draw::TunedCleanFromFront;
   } else if (fast && changed == 0 && g_glassMatchesFront && !g_grayApprox) {
     return false;  // already on the glass
